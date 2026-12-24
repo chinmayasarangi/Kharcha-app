@@ -43,7 +43,11 @@ class DuplicatesTest {
         assertEquals(Verdict.SAME, Duplicates.compare(alert(0), alert(min, last4 = "", merchant = "Shop", app = true)))
         assertEquals(Verdict.MAYBE, Duplicates.compare(alert(0), alert(10 * min, last4 = "", merchant = "Shop", app = true)))
         assertEquals(Verdict.SAME, Duplicates.compare(alert(0, merchant = "Shop"), alert(10 * min, last4 = "", merchant = "Shop", app = true)))
-        assertEquals(Verdict.NO, Duplicates.compare(alert(0), alert(90 * min, last4 = "", merchant = "Shop", app = true)))
+        // An SMS that comes hours late: the user is asked, unless the names differ.
+        assertEquals(Verdict.MAYBE, Duplicates.compare(alert(0), alert(90 * min, last4 = "", merchant = "Shop", app = true)))
+        assertEquals(Verdict.MAYBE, Duplicates.compare(alert(0, merchant = "Shop"), alert(300 * min, merchant = "Shop", app = true)))
+        assertEquals(Verdict.NO, Duplicates.compare(alert(0, merchant = "Tea"), alert(90 * min, last4 = "", merchant = "Shop", app = true)))
+        assertEquals(Verdict.NO, Duplicates.compare(alert(0), alert(400 * min, app = true)))
         assertEquals(Verdict.NO, Duplicates.compare(alert(0), alert(24 * 60 * min, app = true)))
         assertEquals(Verdict.NO, Duplicates.compare(alert(0), alert(0, amount = 21.0, app = true)))
         assertEquals(Verdict.NO, Duplicates.compare(alert(0), alert(0, type = TxnType.INCOME, app = true)))

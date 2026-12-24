@@ -233,6 +233,6 @@ phone **Settings -> Apps -> Kharcha -> ⋮ -> Allow restricted settings**, then 
 - No reference: alerts from two different sources (SMS, or any one app) merge when the amount matches and they name the same account within an hour, the same shop within 15 minutes,
   or come almost together. Each pairs with only one from any other source, so two equal payments stay two.
 - When the bank's SMS arrives after an app's notification, it becomes the main alert and corrects the account.
-- Anything less certain is recorded and listed under **More -> Duplicates** (and on Home) with **Keep both** / **Same, merge**.
+- Anything less certain (including an SMS up to 6 hours late) is recorded and listed under **More -> Duplicates** (and on Home) with **Keep both** / **Same, merge**.
 - A merged transaction shows every alert; **This is a different payment** undoes the merge.
 - The rules are in `data/Duplicates.kt`. Notes about merges stay on the phone.

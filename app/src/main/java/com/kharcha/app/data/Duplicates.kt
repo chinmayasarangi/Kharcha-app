@@ -71,6 +71,7 @@ object Duplicates {
     private const val NAMED_WINDOW = 15 * MINUTE
     private const val UNNAMED_WINDOW = 5 * MINUTE
     private const val CLASH_WINDOW = 2 * MINUTE
+    /** A late SMS or alert this far apart is not merged by itself, but the user is asked. */
     const val MAYBE_WINDOW = 6 * 60 * MINUTE
     /** A shared UPI reference is proof on its own; this only bounds the search (a delayed alert, say). */
     const val REF_WINDOW = 4 * 24 * 60 * MINUTE
@@ -119,7 +120,9 @@ object Duplicates {
                 vague(a.merchant) || vague(b.merchant) -> UNNAMED_WINDOW
                 else -> NAMED_WINDOW
             }
-            return if (gap <= sure) Verdict.SAME else if (gap <= SURE_WINDOW) Verdict.MAYBE else Verdict.NO
+            // Not sure enough to merge: the user is asked. Different names hours apart are simply two payments.
+            val ask = if (clash) SURE_WINDOW else MAYBE_WINDOW
+            return if (gap <= sure) Verdict.SAME else if (gap <= ask) Verdict.MAYBE else Verdict.NO
         }
         if (oneTransfer) return Verdict.NO
         // The bank and the shop both writing about one payment; or one bank writing twice.

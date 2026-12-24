@@ -107,6 +107,16 @@ class DuplicateAlertsTest {
         assertTrue(app.repo.separate(app.repo.alsoReported(txns().single()).first { it.sender == "PhonePe" })); assertEquals(2, txns().size)
     }
 
+    @Test fun aVeryLateSmsIsLeftForTheUserToDecide() = runBlocking {
+        note(phonepe, "p", "Payment successful", "₹72 paid to RAVI TEA", start)
+        assertTrue(sms(72, 5, start + 100 * min))
+        assertEquals(2, txns().size)
+        val (a, b) = app.repo.possibleDuplicates.first().single()
+        assertNull(app.repo.mergeTxns(a, b))
+        assertEquals("Ravi TEA", txns().single().merchant)
+        assertTrue(app.repo.possibleDuplicates.first().isEmpty())
+    }
+
     @Test fun anAccountTheUserChoseIsKeptWhenTheSmsArrives() = runBlocking {
         note(phonepe, "m", "Payment successful", "₹71 paid to RAVI TEA", start)
         val other = app.db.accounts().all().first { it.id != app.repo.defaultAccountId() && it.last4 != "7777" }.id
