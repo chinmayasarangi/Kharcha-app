@@ -27,6 +27,8 @@ interface DuplicateNotes {
     /** Transactions ([Duplicates.keyOf]) whose shop name or category came from a notification. */
     fun filledFromApps(): Set<String>
     fun setFilledFromApps(key: String)
+    /** Forgets everything, when the transactions themselves are erased. */
+    fun clear()
 
     companion object {
         fun pair(a: String, b: String) = if (a <= b) "$a~$b" else "$b~$a"
@@ -38,6 +40,7 @@ class MemoryDuplicateNotes : DuplicateNotes {
     private val s = HashSet<String>()
     private val f = HashSet<String>()
     @Synchronized override fun filledFromApps() = f.toSet()
+    @Synchronized override fun clear() { m.clear(); s.clear(); f.clear(); changes.value++ }
     @Synchronized override fun setFilledFromApps(key: String) { f += key }
     override val changes = MutableStateFlow(0)
     @Synchronized override fun merged() = m.toMap()
@@ -57,6 +60,7 @@ class SavedDuplicateNotes(context: Context) : DuplicateNotes {
     override fun removeMerged(duplicate: String) { sp.edit().remove("m:$duplicate").apply(); bump() }
     override fun isSeparate(a: String, b: String) = sp.contains("s:" + DuplicateNotes.pair(a, b))
     override fun setSeparate(a: String, b: String) { sp.edit().putBoolean("s:" + DuplicateNotes.pair(a, b), true).apply(); bump() }
+    override fun clear() { sp.edit().clear().apply(); bump() }
     @Synchronized private fun bump() { changes.value++ }
 }
 

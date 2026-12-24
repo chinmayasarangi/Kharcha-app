@@ -27,6 +27,7 @@ class BankBalances(context: Context, private val sealer: com.kharcha.app.securit
         if (old.isNotEmpty()) sp.edit().apply { old.forEach { (k, v) -> putString(k, sealer.seal(v)) } }.apply()
     }
 
+    fun clearAll() = sp.edit().clear().apply()
     fun clear(uid: String) = sp.edit().remove(uid).apply()
 }
 

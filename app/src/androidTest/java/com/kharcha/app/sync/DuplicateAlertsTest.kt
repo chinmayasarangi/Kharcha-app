@@ -34,6 +34,7 @@ class DuplicateAlertsTest {
         app.db.txns().all().forEach { app.repo.deleteTxn(it.id) }
         app.db.openHelper.writableDatabase.execSQL("DELETE FROM pending_sms")
         if (app.db.accounts().all().none { it.last4 == "7777" }) app.repo.saveAccount(Account(name = "Test bank", last4 = "7777"))
+        app.prefs.freshStart = 0
         app.prefs.update { it.copy(autoAddSms = true) }
     }
 

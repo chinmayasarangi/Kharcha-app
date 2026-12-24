@@ -27,7 +27,7 @@ object BackupManager {
     private fun JSONObject.optLongOrNull(k: String): Long? = if (isNull(k) || !has(k)) null else getLong(k)
 
     /** With a [password] only that password opens the file; without one anybody can read it. */
-    suspend fun exportJson(context: Context, db: AppDatabase, uri: Uri, filledFromApps: Set<String>, money: JSONObject, password: CharArray?) {
+    suspend fun exportJson(context: Context, db: AppDatabase, uri: Uri, filledFromApps: Set<String>, money: JSONObject, password: CharArray?, freshStart: Long = 0) {
         val root = JSONObject()
         root.put("app", "Kharcha").put("version", 1).put("exportedAt", System.currentTimeMillis())
         root.put("categories", JSONArray().apply {
@@ -81,6 +81,7 @@ object BackupManager {
         // Restored too, so what came from notifications is still held back from sync on the next phone.
         root.put("filledFromApps", JSONArray(filledFromApps.toList()))
         root.put("money", money)
+        root.put("freshStart", freshStart)
         root.put("people", JSONArray().apply {
             db.people().all().forEach { p ->
                 put(JSONObject().put("uid", p.uid).put("name", p.name).put("color", p.color).put("updatedAt", p.updatedAt))
@@ -94,9 +95,11 @@ object BackupManager {
 
     /**
      * Replaces all data with the backup's contents. Transactions without an owner (older backups) go to
-     * [myPersonId]; people already on this phone are kept.
+     * [myPersonId]; people already on this phone are kept. [freshStart] is when this phone last started fresh: a backup from
+     * before that undoes it, so what it brings back has to win over the erasing, on every phone that syncs.
      */
-    suspend fun importJson(context: Context, db: AppDatabase, uri: Uri, myPersonId: String = "", password: CharArray?, markFilled: (String) -> Unit, restoreMoney: (JSONObject) -> Unit) {
+    suspend fun importJson(context: Context, db: AppDatabase, uri: Uri, myPersonId: String = "", password: CharArray?, markFilled: (String) -> Unit,
+        freshStart: Long = 0, restoreFreshStart: (Long) -> Unit = {}, restoreMoney: (JSONObject) -> Unit) {
         val data = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot read file")
         val root = JSONObject((if (BackupCrypto.isEncrypted(data)) BackupCrypto.decrypt(data, password ?: throw BackupCrypto.WrongPassword()) else data).decodeToString())
         require(root.optString("app") == "Kharcha") { "Not a Kharcha backup file" }
@@ -165,19 +168,23 @@ object BackupManager {
         }
         val aliases = arr("aliases").map { MerchantAlias(it.getString("merchantKey"), it.getString("name"), it.upd()) }
         val people = arr("people").map { Person(it.getString("uid"), it.optString("name"), it.optLong("color", 0xFF1E6B52), it.upd()) }
+        val undo = root.optLong("freshStart") < freshStart
+        val now = System.currentTimeMillis()
         root.optJSONArray("filledFromApps")?.let { a -> for (i in 0 until a.length()) markFilled(a.getString(i)) }
         db.withTransaction {
             people.forEach { p -> if (db.people().get(p.uid) == null) db.people().upsert(p) }
             db.txns().clear(); db.bills().clear(); db.rules().clear(); db.aliases().clear(); db.loans().clear(); db.categories().clear(); db.accounts().clear()
             db.categories().insertAll(cats)
-            db.accounts().insertAll(accs)
-            db.txns().insertAll(txns)
+            db.accounts().insertAll(if (undo) accs.map { it.copy(updatedAt = now) } else accs)
+            val erased = if (undo) db.tombstones().all().associate { it.uid to it.deletedAt } else emptyMap()
+            db.txns().insertAll(if (undo) txns.map { it.copy(updatedAt = maxOf(now, (erased[it.uid] ?: 0) + 1)) } else txns)
             db.bills().insertAll(bills)
             db.rules().insertAll(rules)
             db.aliases().insertAll(aliases)
-            db.loans().insertAll(loans)
+            db.loans().insertAll(if (undo) loans.map { it.copy(updatedAt = now) } else loans)
         }
         root.optJSONObject("money")?.let(restoreMoney)
+        restoreFreshStart(root.optLong("freshStart"))
     }
 
     /** Whether the file needs a password. */

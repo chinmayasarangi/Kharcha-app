@@ -55,6 +55,7 @@ class AlertsStayHereTest {
         app.db.txns().all().forEach { app.repo.deleteTxn(it.id) }
         listOf("pending_sms", "merchant_rules", "tombstones").forEach { app.db.openHelper.writableDatabase.execSQL("DELETE FROM $it") }
         if (app.db.accounts().all().none { it.last4 == "7777" }) app.repo.saveAccount(Account(name = "Test bank", last4 = "7777"))
+        app.prefs.freshStart = 0
         app.prefs.update { it.copy(autoAddSms = true) }
         SmsProcessor.process(app, "AX-HDFCBK-S", "Rs.6123.00 debited from A/c XX7777 on 10-12-26. UPI Ref 100000000001. Not you? Call 1800", start, notify = false)
         suspend fun mail(id: String, amount: Int, ref: Int, name: String) = SmsProcessor.processNotification(app, "com.google.android.gm", id, "HDFC Bank InstaAlerts",

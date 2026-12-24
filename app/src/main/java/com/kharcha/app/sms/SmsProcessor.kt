@@ -146,12 +146,17 @@ object SmsProcessor {
      */
     private val lock = Mutex()
 
+    /** Runs [block] while no message is being handled. */
+    suspend fun <T> exclusive(block: suspend () -> T): T = lock.withLock { block() }
+
     /** Parse one SMS and store it as a detected transaction (or add it directly when auto-add is on). Returns true if new. */
     suspend fun process(context: Context, sender: String, body: String, timestamp: Long, notify: Boolean): Boolean {
         if (!SmsParser.isLikelyBankSender(sender)) return false
         val parsed = SmsParser.parse(body) ?: return false
         return lock.withLock {
-            if ((context.applicationContext as KharchaApp).repo.seenSms(sender, body, timestamp)) false
+            val app = context.applicationContext as KharchaApp
+            // From before the user started fresh: already part of the balances they entered.
+            if (timestamp < app.prefs.freshStart || app.repo.seenSms(sender, body, timestamp)) false
             else record(context, sender, body, timestamp, notify, parsed, "${timestamp / 60000}|${parsed.amount}|${body.hashCode()}")
         }
     }
@@ -168,6 +173,7 @@ object SmsProcessor {
         val label = source?.label ?: pkg.substringAfterLast('.')
         val sender = alert.sender?.let { "$label · ${it.take(60)}" } ?: label
         return lock.withLock {
+            if (timestamp < app.prefs.freshStart) return@withLock false
             // Not the text: apps add things like "tap to rate" to the same notification later.
             val print = "$APP_PREFIX$pkg|$timestamp|${key.hashCode()}|${alert.parsed.amount}|${alert.parsed.type}"
             if (app.db.pending().byFingerprint(print) != null ||

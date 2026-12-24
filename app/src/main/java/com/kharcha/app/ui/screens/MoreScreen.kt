@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.CurrencyRupee
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Fingerprint
@@ -102,10 +103,11 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
     var password by remember { mutableStateOf<String?>(null) }
     fun saveBackup(uri: android.net.Uri?) {
         val pw = password; password = null
-        if (uri != null) run("Backup saved") { BackupManager.exportJson(context, vm.repo.db, uri, vm.repo.notes.filledFromApps(), vm.app.moneyPrefs.state.value.json(), pw?.toCharArray()) }
+        if (uri != null) run("Backup saved") { BackupManager.exportJson(context, vm.repo.db, uri, vm.repo.notes.filledFromApps(), vm.app.moneyPrefs.state.value.json(), pw?.toCharArray(), vm.prefs.freshStart) }
     }
     fun restore(uri: android.net.Uri, pw: String?) = run("Backup restored") {
-        BackupManager.importJson(context, vm.repo.db, uri, vm.prefs.personId, pw?.toCharArray(), vm.repo.notes::setFilledFromApps) { o -> vm.app.moneyPrefs.update { com.kharcha.app.money.MoneyState.read(o) } }
+        BackupManager.importJson(context, vm.repo.db, uri, vm.prefs.personId, pw?.toCharArray(), vm.repo.notes::setFilledFromApps,
+            vm.prefs.freshStart, { vm.prefs.freshStart = it }) { o -> vm.app.moneyPrefs.update { com.kharcha.app.money.MoneyState.read(o) } }
         vm.prefs.dataLost = false
     }
 
@@ -141,6 +143,7 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                     NavRow(Icons.Filled.AutoMode, IosPurple, "Regular payments", "Subscriptions, price rises, renewals", badge = money?.regulars?.count { it.rise != null || it.worthAsking(LocalDate.now()) }?.takeIf { it > 0 }?.toString()) { nav.navigate("regular") }
                     NavRow(Icons.Filled.Warning, IosOrange, "Worth checking", "Double charges, unusual payments, late refunds", badge = money?.findings?.size?.takeIf { it > 0 }?.toString()) { nav.navigate("checks") }
                     NavRow(Icons.Filled.CallSplit, IosTeal, "Split your salary", "How much goes to each pot") { nav.navigate("split") }
+                    NavRow(Icons.Filled.CurrencyRupee, IosBlueTint, "Enter balances", "What each account and pot holds now") { nav.navigate("balances") }
                     NavRow(Icons.Filled.EventNote, IosRed, "Bills & scheduled", "Reminders, auto-recorded transfers") { nav.navigate("bills") }
                     NavRow(com.kharcha.app.ui.components.AppIcons.account(com.kharcha.app.data.AccountType.BANK), IosIndigo, "Loans & EMIs", "What is left to pay, EMI reminders") { nav.navigate("loans") }
                     NavRow(Icons.Filled.Sms, IosTeal, "Detected from SMS", "Review bank alerts", badge = pending.size.takeIf { it > 0 }?.toString()) { nav.navigate("detected") }
@@ -218,7 +221,8 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                         value = if (vm.app.storage.encrypted) "On" else "Off")
                     NavRow(Icons.Filled.TableChart, IosGreen, "Export to CSV", "Readable by anyone who gets the file") { csvLauncher.launch("kharcha-${LocalDate.now()}.csv") }
                     NavRow(Icons.Filled.Backup, IosBlueTint, "Back up", "Save all data to a file, locked with a password") { dialog = "backup" }
-                    NavRow(Icons.Filled.Restore, IosOrange, "Restore from backup", "Replaces current data", last = true) { restoreLauncher.launch(arrayOf("application/json", "*/*")) }
+                    NavRow(Icons.Filled.Restore, IosOrange, "Restore from backup", "Replaces current data") { restoreLauncher.launch(arrayOf("application/json", "*/*")) }
+                    NavRow(Icons.Filled.DeleteForever, IosRed, "Start fresh", "Erase all transactions and saved SMS", last = true) { dialog = "fresh" }
                 }
             }
             item { Spacer(Modifier.height(20.dp)) }
@@ -273,6 +277,16 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
             },
             dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } },
         )
+        "fresh" -> FreshDialog(sync.enabled, onDismiss = { dialog = "" }, onBackup = { dialog = "backup" }) {
+            dialog = "erasing"
+            scope.launch {
+                val r = withContext(Dispatchers.IO) { runCatching { com.kharcha.app.data.FreshStart.run(vm.app) } }
+                dialog = ""
+                val problem = r.fold({ it }, { "Nothing was erased: ${it.message}" })
+                if (problem == null) nav.navigate("balances") else snackbar.showSnackbar(problem)
+            }
+        }
+        "erasing" -> AlertDialog(onDismissRequest = {}, title = { Text("Erasing…") }, text = { Text("This takes a few seconds.") }, confirmButton = {})
         "backup" -> PasswordDialog(
             "Back up", "Choose a password. Without it nobody can open the file, and that includes you: it can't be recovered. Save it somewhere safe, not next to the backup.",
             confirm = true, action = "Continue", onDismiss = { dialog = "" },
@@ -297,6 +311,32 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
             confirmButton = { TextButton(onClick = { dialog = "" }) { Text("OK") } },
         )
     }
+}
+
+private const val ERASE_WORD = "ERASE"
+
+@Composable
+private fun FreshDialog(syncOn: Boolean, onDismiss: () -> Unit, onBackup: () -> Unit, onErase: () -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Start fresh?") },
+        text = {
+            androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                Text("Erases every transaction, including ones you typed in, and every SMS and notification saved in Kharcha. All balances become 0 for you to enter again.")
+                Text("Keeps accounts, pots, categories, budgets, bills, loans and settings. Your phone's own SMS app isn't touched.")
+                if (syncOn) Text("Sync is on: transactions are erased and balances set to 0 on the other phones too.", color = MaterialTheme.colorScheme.error)
+                Text("This can't be undone without a backup.")
+                TextButton(onClick = onBackup) { Text("Back up first") }
+                OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), label = { Text("Type $ERASE_WORD to confirm") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            val ready = typed.trim().equals(ERASE_WORD, ignoreCase = true)
+            TextButton(onClick = onErase, enabled = ready) { Text("Erase", color = if (ready) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

@@ -61,6 +61,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("dataLost", false)
         set(v) { sp.edit().putBoolean("dataLost", v).apply() }
 
+    /** When the user last chose Start fresh (0 = never). Messages from before it are never read again. */
+    var freshStart: Long
+        get() = sp.getLong("freshStart", 0)
+        set(v) { sp.edit().putLong("freshStart", v).apply() }
+
     /** Use [uid] as this phone's owner from now on (e.g. after moving to a new phone). */
     fun adoptPerson(uid: String) {
         personId = uid

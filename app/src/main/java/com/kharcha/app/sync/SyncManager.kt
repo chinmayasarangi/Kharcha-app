@@ -123,6 +123,9 @@ class SyncState(context: Context) : SyncMeta {
 object SyncManager {
     private val mutex = Mutex()
 
+    /** Runs [block] while no sync is running. */
+    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
+
     /** Runs one sync. Returns null on success, otherwise a user-readable problem. */
     suspend fun sync(app: KharchaApp): String? = mutex.withLock {
         val state = app.syncState

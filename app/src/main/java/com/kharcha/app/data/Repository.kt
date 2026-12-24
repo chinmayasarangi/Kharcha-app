@@ -489,6 +489,43 @@ class Repository(
         return n
     }
 
+    // ---------- Starting fresh ----------
+
+    /**
+     * Erases every transaction and saved alert and sets all balances to zero. Accounts, categories, budgets, bills and what
+     * was learned about shops stay. All or nothing. See [FreshStart], which also clears what is kept outside the database.
+     */
+    suspend fun eraseHistory(at: Long) {
+        db.withTransaction {
+            // EMIs recorded as transactions still count as paid.
+            db.loans().all().forEach { l ->
+                val paid = paidCount(l).coerceAtMost(l.tenureMonths)
+                if (paid != l.paidBefore) db.loans().upsert(l.copy(paidBefore = paid, updatedAt = maxOf(at, l.updatedAt + 1)))
+            }
+            // Never earlier than the last change, even one from a phone with a fast clock, or sync would bring it back.
+            db.tombstones().insertAll(db.txns().all().filter { it.uid.isNotEmpty() }.map { Tombstone(it.uid, TABLE_TXNS, maxOf(at, it.updatedAt)) })
+            db.txns().clear()
+            db.pending().clear()
+            db.accounts().all().filter { it.openingBalance != 0.0 }
+                .forEach { db.accounts().update(it.copy(openingBalance = 0.0, updatedAt = maxOf(at, it.updatedAt + 1))) }
+        }
+        onLocalChange()
+    }
+
+    /** Makes accounts (by id) hold these amounts now, whatever has been recorded on them. What is owed on a card is negative. */
+    suspend fun setBalances(amounts: Map<Long, Double>) {
+        if (amounts.isEmpty()) return
+        db.withTransaction {
+            val txns = db.txns().all()
+            amounts.forEach { (id, amount) ->
+                val a = db.accounts().get(id) ?: return@forEach
+                val opening = Math.round((amount - txns.sumOf { Cards.effect(it, id) }) * 100) / 100.0
+                if (opening != a.openingBalance) db.accounts().update(a.copy(openingBalance = opening, updatedAt = now()))
+            }
+        }
+        onLocalChange()
+    }
+
     // ---------- Payments reported more than once ----------
 
     /**

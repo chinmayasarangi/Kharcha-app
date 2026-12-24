@@ -198,6 +198,7 @@ More → **Match accounts from SMS** reads your bank SMS (the last year, or an S
 | 1.2 | Gmail API reading removed. Payment notifications from UPI, bank and email apps instead: no Google setup, near-instant |
 | 1.2.1 | An SMS up to 6 hours late is offered as a possible duplicate |
 | 1.3 | Safe to spend, forecast, regular payments, unusual payments, salary split. Encrypted database and backups |
+| 1.3.1 | Start fresh, and one page to enter every balance |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 
@@ -234,6 +235,12 @@ Everything here is worked out on the phone from what is already recorded (`money
   For refunds, switch on **Waiting for a refund** on the expense.
 - **Salary split** uses your saved plan, else your scheduled transfers, else what you moved last month. You make the transfers in your bank's app.
 - Notifications are under **More -> Money alerts**. Dismissals, plans and choices stay on the phone, encrypted, and are part of a backup.
+
+## Start fresh (1.3.1)
+
+**More -> Start fresh** erases every transaction and every SMS and notification saved in the app, sets all balances to 0 and opens **Enter balances**. Accounts, pots, categories,
+budgets, bills, loans (EMIs already paid still count), shop names and settings stay. The phone's own SMS app isn't touched, and messages from before that moment are never read again.
+With sync on it applies to the other phones too, and it only goes ahead if a sync works first. Restoring a backup made before it undoes it, except for the saved SMS texts, which are not in backups.
 
 ## Payment notifications (1.2)
 

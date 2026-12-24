@@ -354,6 +354,9 @@ interface PendingDao {
 
     @Query("UPDATE pending_sms SET status = 'IGNORED' WHERE status = 'PENDING'")
     suspend fun ignoreAll()
+
+    @Query("DELETE FROM pending_sms")
+    suspend fun clear()
 }
 
 data class AlertMerchant(val fingerprint: String, val merchant: String, val rawMerchant: String)
