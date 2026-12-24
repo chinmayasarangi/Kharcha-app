@@ -74,10 +74,19 @@ data class Account(
     @ColumnInfo(defaultValue = "") val parentUid: String = "",
     /** For a pot: comma-separated uids of categories whose SMS spends go to this pot. */
     @ColumnInfo(defaultValue = "") val routeCats: String = "",
+    /** For a bank account: comma-separated last 4 digits of its debit cards. What is paid with them comes out of this account. */
+    @ColumnInfo(defaultValue = "") val debitCards: String = "",
     val includeInTotal: Boolean = true,
     val archived: Boolean = false,
     val sortOrder: Int = 0,
-)
+) {
+    val debitCardNumbers: List<String> get() = cardNumbers(debitCards)
+
+    companion object {
+        /** Every group of 4 digits in what the user typed ("1234, 5678"). */
+        fun cardNumbers(text: String): List<String> = Regex("""(?<!\d)\d{4}(?!\d)""").findAll(text).map { it.value }.distinct().toList()
+    }
+}
 
 @Entity(
     tableName = "txns",

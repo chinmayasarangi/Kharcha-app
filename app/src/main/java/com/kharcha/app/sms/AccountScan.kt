@@ -11,9 +11,11 @@ import org.json.JSONObject
 object AccountScan {
     class Msg(val sender: String, val body: String, val time: Long)
 
-    enum class Kind { ACCOUNT, CARD }
+    enum class Kind(val label: String) { ACCOUNT("account"), CARD("card"), DEBIT_CARD("debit card") }
 
-    class Found(val bank: String, val kind: Kind, val last4: String, val count: Int, val last: Long, val debits: Int = 0) {
+    class Found(val bank: String, val kind: Kind, val last4: String, val count: Int, val last: Long, val debits: Int = 0,
+        /** For a debit card: the account number an SMS named together with it. */
+        val account: String = "") {
         val key get() = "$bank|$kind|$last4"
     }
 
@@ -22,49 +24,58 @@ object AccountScan {
         """(?i)(a/?c|acct|account|\bac|[a-z]*card)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[:\-]?\s*[x*.\s]*(\d{4,6})"""
     )
 
+    /** "Your A/C ending with 1111 ... charges for your Debit Card ending with 2222" says whose card it is. */
+    private val linkRx = Regex("""(?i)(?:a/?c|acct|account)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[x*.\s]*(\d{4})\b.*debit\s*card\s*(?:ending(?:\s*(?:with|in))?)?\s*[x*.\s]*(\d{4})\b""")
+
     private fun kindOf(body: String, last4: String): Kind {
         val word = numberRx.findAll(body).firstOrNull { it.groupValues[2].takeLast(4) == last4 }?.groupValues?.get(1) ?: return Kind.ACCOUNT
-        return if (word.endsWith("card", ignoreCase = true)) Kind.CARD else Kind.ACCOUNT
+        return if (!word.endsWith("card", ignoreCase = true)) Kind.ACCOUNT else if (SmsParser.isDebitCard(body)) Kind.DEBIT_CARD else Kind.CARD
     }
 
-    /** The numbers seen in transaction SMS from banks, seen at least [minCount] times, most frequent first. */
+    /** The numbers seen in transaction SMS from banks, seen at least [minCount] times, most frequent first. A debit card is used less, so once is enough. */
     fun scan(messages: Iterable<Msg>, minCount: Int = 5): List<Found> {
-        class Acc(var n: Int = 0, var last: Long = 0, var debits: Int = 0)
+        class Acc(var n: Int = 0, var last: Long = 0, var debits: Int = 0, var account: String = "")
         val seen = HashMap<Triple<String, Kind, String>, Acc>()
         for (m in messages) {
             if (!SmsParser.isLikelyBankSender(m.sender)) continue
             val s = m.sender.uppercase().substringAfter('-')
             val bank = SmsProcessor.bankHints.entries.firstOrNull { s.contains(it.key) }?.value ?: continue
             val p = SmsParser.parse(m.body) ?: continue
+            val link = linkRx.find(m.body.replace('\n', ' '))
             val numbers = buildList {
                 if (p.kind == SmsKind.CARD_PAYMENT) {
                     if (p.cardLast4.isNotEmpty()) add(Kind.CARD to p.cardLast4)
                     if (p.last4.isNotEmpty()) add(Kind.ACCOUNT to p.last4)
                 } else if (p.last4.isNotEmpty()) {
                     add(kindOf(m.body, p.last4) to p.last4)
+                    link?.let { add(Kind.DEBIT_CARD to it.groupValues[2]) }
                 }
             }
-            for ((kind, last4) in numbers.filter { it.second.length == 4 }) {
+            for ((kind, last4) in numbers.distinct().filter { it.second.length == 4 }) {
                 val a = seen.getOrPut(Triple(bank, kind, last4)) { Acc() }
+                if (kind == Kind.DEBIT_CARD && link != null && link.groupValues[2] == last4) a.account = link.groupValues[1]
                 a.n++; a.last = maxOf(a.last, m.time)
                 // Only the user's own accounts and cards have money leaving them; other banks' numbers show up in credit alerts.
                 if (p.type == com.kharcha.app.data.TxnType.EXPENSE || p.kind == SmsKind.CARD_PAYMENT) a.debits++
             }
         }
-        return seen.filter { it.value.n >= minCount }
-            .map { (k, v) -> Found(k.first, k.second, k.third, v.n, v.last, v.debits) }
+        return seen.filter { it.value.n >= minCount || it.key.second == Kind.DEBIT_CARD }
+            .map { (k, v) -> Found(k.first, k.second, k.third, v.n, v.last, v.debits, v.account) }
             .sortedWith(compareBy<Found> { it.bank }.thenByDescending { it.count })
     }
 
     /** Numbers an account already carries are done; the rest are what is left to map. */
     fun unmapped(found: List<Found>, accounts: List<Account>) = found.filter { f ->
-        accounts.none { !it.archived && it.last4.isNotEmpty() && it.last4.takeLast(4) == f.last4 }
+        if (f.kind == Kind.DEBIT_CARD) accounts.none { !it.archived && it.type != AccountType.CREDIT_CARD && (f.last4 in it.debitCardNumbers || it.last4 == f.last4) }
+        else accounts.none { !it.archived && it.last4.isNotEmpty() && it.last4.takeLast(4) == f.last4 }
     }
 
     fun typeFor(kind: Kind) = if (kind == Kind.CARD) AccountType.CREDIT_CARD else AccountType.BANK
 
-    /** An account that could be [f]: of the right kind, named for the bank, with no number yet (and not a pot). */
-    fun candidates(f: Found, accounts: List<Account>) = accounts.filter {
+    /** An account that could be [f]: of the right kind, named for the bank, with no number yet (and not a pot). A debit card can go with any of its bank's accounts. */
+    fun candidates(f: Found, accounts: List<Account>) = if (f.kind == Kind.DEBIT_CARD) accounts.filter {
+        !it.archived && it.parentUid.isEmpty() && it.type == AccountType.BANK && it.name.uppercase().replace(" ", "").contains(f.bank)
+    } else accounts.filter {
         !it.archived && it.parentUid.isEmpty() && it.last4.isEmpty() &&
             (if (f.kind == Kind.CARD) it.type == AccountType.CREDIT_CARD else it.type != AccountType.CREDIT_CARD && it.type != AccountType.CASH) &&
             it.name.uppercase().replace(" ", "").contains(f.bank)
@@ -74,6 +85,13 @@ object AccountScan {
     fun suggest(found: List<Found>, accounts: List<Account>, now: Long = System.currentTimeMillis()): Map<String, String> {
         val taken = HashSet<String>(); val out = HashMap<String, String>()
         for (f in found.sortedByDescending { it.count }) {
+            if (f.kind == Kind.DEBIT_CARD) {
+                // Only when it is certain: the SMS said so, or the bank has one account. Otherwise the user picks.
+                val own = candidates(f, accounts)
+                val a = own.firstOrNull { f.account.isNotEmpty() && it.last4.endsWith(f.account) } ?: own.singleOrNull()
+                if (a != null) out[f.key] = a.uid
+                continue
+            }
             val a = candidates(f, accounts).firstOrNull { it.uid !in taken }
             if (a != null) { taken += a.uid; out[f.key] = a.uid }
             // A number that is busy and recent but fits no account is most likely a real one the app doesn't have yet.

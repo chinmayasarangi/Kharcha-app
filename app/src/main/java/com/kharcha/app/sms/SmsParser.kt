@@ -34,7 +34,7 @@ object SmsParser {
 
     private val amountRx = Regex("""(?i)(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""")
     private val debitRx = Regex(
-        """(?i)\b(debited|spent|paid|withdrawn|withdrawal|purchase|purchased|sent|deducted|charged|used|txn of|transaction of|dr\.?)\b"""
+        """(?i)\b(debited|spent|paid|withdrawn|withdrawal|purchase|purchased|sent|deducted|charged|used|txn of|transaction of|transaction number \w+ for|dr\.?|for using (?:your )?(?:\w+ ){0,3}card)\b"""
     )
     private val creditRx = Regex("""(?i)\b(credited|received|deposited|refund(?:ed)?|reversed|cr\.?)\b""")
     private val ignoreRx = Regex(
@@ -96,6 +96,31 @@ object SmsParser {
     fun balance(body: String): Double? =
         balanceRx.find(body.replace('\n', ' '))?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
 
+    private val debitCardRx = Regex("""(?i)\bdebit\s*(?:/\s*atm\s*)?card""")
+    private val cardUsedRx = Regex("""(?i)\b(spent|withdrawn|used|purchase|txn|transaction)\b""")
+    private val blockCreditRx = Regex("""(?i)\bblock\s+cc\b""")
+    private val blockDebitRx = Regex("""(?i)\bblock\s+dc\b""")
+
+    /** The SMS itself says it is a debit card; [isDebitCard] also works it out from the wording. */
+    fun namesDebitCard(body: String): Boolean =
+        !blockCreditRx.containsMatchIn(body) && (blockDebitRx.containsMatchIn(body) || debitCardRx.containsMatchIn(body))
+
+    private val limitRx = Regex("""(?i)\b(limit|lmt)\b""")
+
+    /**
+     * Whether an SMS is about a debit card, so the money left a bank account. Newer HDFC messages just say "HDFC Bank Card x1234";
+     * then the number to block it ("SMS BLOCK DC") tells, or that there is an account balance and no credit limit.
+     */
+    fun isDebitCard(body: String): Boolean {
+        val text = body.replace('\n', ' ')
+        return when {
+            blockCreditRx.containsMatchIn(text) -> false
+            namesDebitCard(text) -> true
+            text.contains("credit card", ignoreCase = true) || !cardMentionRx.containsMatchIn(text) -> false
+            else -> cardUsedRx.containsMatchIn(text) && balanceRx.containsMatchIn(text) && !limitRx.containsMatchIn(text)
+        }
+    }
+
     fun parse(body: String): ParsedSms? {
         val text = body.replace('\n', ' ')
         if (ignoreRx.containsMatchIn(text)) return null
@@ -116,15 +141,16 @@ object SmsParser {
 
         val last4 = last4Rx.find(text)?.groupValues?.get(1)?.takeLast(4) ?: ""
 
-        val mentionsCard = cardMentionRx.containsMatchIn(text) && !text.contains("debit card", ignoreCase = true)
+        val mentionsCard = cardMentionRx.containsMatchIn(text) && !isDebitCard(text)
         val viaCred = type == TxnType.EXPENSE && credAppRx.containsMatchIn(text)
         if (viaCred || (mentionsCard && cardPaymentRx.containsMatchIn(text))) {
             val fromBank = type == TxnType.EXPENSE
             return ParsedSms(
                 amount, TxnType.TRANSFER, "Credit card bill",
-                last4 = if (fromBank) acctLast4Rx.find(text)?.groupValues?.get(1)?.takeLast(4) ?: "" else "",
+                // Paid with a debit card: the number is that card's, not the credit card's.
+                last4 = if (fromBank) acctLast4Rx.find(text)?.groupValues?.get(1)?.takeLast(4) ?: (if (isDebitCard(text)) last4 else "") else "",
                 kind = SmsKind.CARD_PAYMENT,
-                cardLast4 = cardLast4Rx.find(text)?.groupValues?.get(1) ?: "",
+                cardLast4 = if (isDebitCard(text)) "" else cardLast4Rx.find(text)?.groupValues?.get(1) ?: "",
                 fromBank = fromBank,
             )
         }

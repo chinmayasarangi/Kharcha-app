@@ -269,6 +269,7 @@ fun AccountEditDialog(
     var type by rememberSaveable { mutableStateOf(initial.type) }
     var opening by rememberSaveable { mutableStateOf(if (initial.openingBalance == 0.0) "" else Fmt.plain(initial.openingBalance)) }
     var last4 by rememberSaveable { mutableStateOf(initial.last4) }
+    var debitCards by rememberSaveable { mutableStateOf(initial.debitCards) }
     var limit by rememberSaveable { mutableStateOf(if (initial.creditLimit == 0.0) "" else Fmt.plain(initial.creditLimit)) }
     var dueDay by rememberSaveable { mutableStateOf(if (initial.dueDay == 0) "" else initial.dueDay.toString()) }
     var stmtDay by rememberSaveable { mutableStateOf(if (initial.statementDay == 0) "" else initial.statementDay.toString()) }
@@ -304,6 +305,12 @@ fun AccountEditDialog(
                     OutlinedTextField(last4, { if (it.length <= 4 && it.all(Char::isDigit)) last4 = it },
                         label = { Text("Last 4 digits (for SMS matching)") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                }
+                if (type == AccountType.BANK && parentUid.isEmpty()) item {
+                    OutlinedTextField(debitCards, { v -> if (v.length <= 40 && v.all { it.isDigit() || it == ',' || it == ' ' }) debitCards = v },
+                        label = { Text("Debit cards: last 4 digits") }, singleLine = true,
+                        supportingText = { Text("Payments with these cards go to this account. Several: 1234, 5678") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
                 }
                 if (type != AccountType.CREDIT_CARD && !hasPots && parentChoices.isNotEmpty()) {
                     item {
@@ -396,6 +403,7 @@ fun AccountEditDialog(
                     parentUid = if (type != AccountType.CREDIT_CARD && !hasPots && parent != null) parentUid else "",
                     routeCats = if (type != AccountType.CREDIT_CARD && !hasPots && parent != null) routeCats else "",
                     name = name.trim(), type = parent?.type ?: type, openingBalance = parseAmount(opening) ?: 0.0, last4 = last4,
+                    debitCards = if (type == AccountType.BANK && (hasPots || parent == null)) Account.cardNumbers(debitCards).joinToString(", ") else "",
                     creditLimit = parseAmount(limit) ?: 0.0, dueDay = dueDay.toIntOrNull()?.coerceIn(0, 31) ?: 0,
                     statementDay = stmtDay.toIntOrNull()?.coerceIn(0, 31) ?: 0,
                     cardGroup = if (type == AccountType.CREDIT_CARD && !isMainForOthers) cardGroup else "",

@@ -104,16 +104,40 @@ object SmsProcessor {
 
     fun matchAccount(sender: String, body: String, last4: String, accounts: List<Account>): Long? {
         val live = accounts.filter { !it.archived }
-        if (last4.isNotEmpty()) live.firstOrNull { it.last4.isNotEmpty() && it.last4.endsWith(last4.takeLast(4)) }?.let { return it.id }
+        fun has(a: Account) = last4.isNotEmpty() && a.last4.isNotEmpty() && a.last4.endsWith(last4.takeLast(4))
+        if (SmsParser.namesDebitCard(body) || (SmsParser.isDebitCard(body) && live.none { it.type == AccountType.CREDIT_CARD && has(it) }))
+            return matchDebitCard(sender, body, last4, live)
+        live.firstOrNull(::has)?.let { return it.id }
+        // A shorter alert (from a UPI app, say) may give the debit card's number without saying what it is.
+        linkedTo(last4, live, hintsIn("$sender $body"))?.let { return it.id }
         val s = (sender + " " + body).uppercase()
-        val isCard = body.contains("card", ignoreCase = true) && !body.contains("debit card", ignoreCase = true)
+        val isCard = body.contains("card", ignoreCase = true)
         val bank = bankHints.entries.firstOrNull { s.contains(it.key) }?.value ?: return null
         val candidates = live.filter { it.name.uppercase().replace(" ", "").contains(bank) }
         return (if (isCard) candidates.firstOrNull { it.type == AccountType.CREDIT_CARD } else candidates.firstOrNull { it.type == AccountType.BANK })
             ?.id ?: candidates.firstOrNull()?.id
     }
 
-    private fun hintsIn(text: String): List<String> {
+    /** The bank account a debit card belongs to: the one that lists the card, else the card's bank. Never a credit card. */
+    private fun matchDebitCard(sender: String, body: String, last4: String, live: List<Account>): Long? {
+        val banks = live.filter { it.type != AccountType.CREDIT_CARD }
+        // The sender first: the body can name another bank as the shop.
+        val hints = (hintsIn(sender) + hintsIn(body)).distinct()
+        if (last4.isNotEmpty()) {
+            linkedTo(last4, banks, hints)?.let { return it.id }
+            banks.firstOrNull { it.last4.isNotEmpty() && it.last4.endsWith(last4) }?.let { return it.id }
+        }
+        for (bank in hints) banks.filter { it.type == AccountType.BANK && named(it, bank) }.let { l -> l.firstOrNull { it.parentUid.isEmpty() } ?: l.firstOrNull() }?.let { return it.id }
+        return null
+    }
+
+    /** The account that lists debit card [last4]. Two banks' cards can end alike, so the bank decides then. */
+    fun linkedTo(last4: String, accounts: List<Account>, hints: List<String>): Account? {
+        val l = accounts.filter { !it.archived && last4.length == 4 && last4 in it.debitCardNumbers }
+        return hints.firstNotNullOfOrNull { h -> l.firstOrNull { named(it, h) } } ?: l.firstOrNull()
+    }
+
+    internal fun hintsIn(text: String): List<String> {
         val s = text.uppercase()
         return bankHints.entries.filter { s.contains(it.key) }.map { it.value }.distinct()
     }
@@ -135,6 +159,7 @@ object SmsProcessor {
     /** The bank account a card bill was paid from: by its last 4 digits, else by the sending bank. */
     fun matchBank(sender: String, accountLast4: String, accounts: List<Account>): Long? {
         val banks = accounts.filter { !it.archived && it.type != AccountType.CREDIT_CARD }
+        linkedTo(accountLast4, banks, hintsIn(sender))?.let { return it.id }
         if (accountLast4.isNotEmpty()) banks.firstOrNull { it.last4.isNotEmpty() && it.last4.endsWith(accountLast4) }?.let { return it.id }
         for (bank in hintsIn(sender)) banks.firstOrNull { it.type == AccountType.BANK && named(it, bank) }?.let { return it.id }
         return null
@@ -181,7 +206,7 @@ object SmsProcessor {
             // Anyone can send an email that looks like a bank's, and its notification doesn't prove who did. So it is only
             // recorded by itself when it names one of the user's own accounts; otherwise it waits for their OK.
             val number = alert.parsed.last4.ifEmpty { alert.parsed.cardLast4 }
-            val trusted = kind != AppKind.MAIL || (number.length >= 3 && app.db.accounts().all().any { it.last4.isNotEmpty() && it.last4.endsWith(number) })
+            val trusted = kind != AppKind.MAIL || (number.length >= 3 && app.db.accounts().all().any { (it.last4.isNotEmpty() && it.last4.endsWith(number)) || number in it.debitCardNumbers })
             record(context, sender, alert.text, timestamp, notify, alert.parsed, print, trusted, bankFromText = kind != AppKind.UPI)
         }
     }
@@ -208,14 +233,16 @@ object SmsProcessor {
         val rules = repo.rules()
         val (cat, sub) = CategoryGuesser.guess(shown, body, parsed.type, categories, rules)
             .takeIf { it.first != null } ?: CategoryGuesser.guess(parsed.merchant, body, parsed.type, categories, rules)
+        val matched = if (bankFromText || parsed.last4.isNotEmpty()) matchAccount(if (bankFromText) sender else "", if (bankFromText) body else "", parsed.last4, accounts) else null
+        // A debit card and its account are one place: an alert that names the card and one that names the account can be the same payment.
+        val number = accounts.firstOrNull { it.id == matched }?.takeIf { parsed.last4 in it.debitCardNumbers && it.last4.isNotEmpty() }?.last4?.takeLast(4) ?: parsed.last4
         // The payment may be known already: the same one by SMS and by notification, or from the bank and the UPI app.
         val seen = PendingSms(
             fingerprint = fingerprint, sender = sender, body = body, timestamp = timestamp,
             // A refund is kept as a negative expense, so it comes off the same category's spending.
             amount = if (parsed.kind == SmsKind.REFUND) -parsed.amount else parsed.amount, type = parsed.type,
-            merchant = shown, rawMerchant = parsed.merchant, last4 = parsed.last4, accountId = null, categoryId = cat, subCategoryId = sub,
+            merchant = shown, rawMerchant = parsed.merchant, last4 = number, accountId = null, categoryId = cat, subCategoryId = sub,
         )
-        val matched = if (bankFromText || parsed.last4.isNotEmpty()) matchAccount(if (bankFromText) sender else "", if (bankFromText) body else "", parsed.last4, accounts) else null
         // A bank SMS names the real account; if the match is a pot, work from its main account.
         val mainId = matched?.let { id -> accounts.firstOrNull { it.id == id }?.let { Reconcile.root(it, accounts).id } }
         val accountId = mainId?.let { Pots.route(it, cat, accounts, categories) }
@@ -228,7 +255,8 @@ object SmsProcessor {
             return false
         }
         if (parsed.kind == SmsKind.CARD_PAYMENT) {
-            val card = matchCard(sender, body, parsed.cardLast4, accounts)
+            // Paid with a debit card: the SMS names that card, so it says nothing about which credit card was paid.
+            val card = if (SmsParser.isDebitCard(body)) null else matchCard(sender, body, parsed.cardLast4, accounts)
             val from = if (parsed.fromBank) matchBank(sender, parsed.last4, accounts) else null
             noteBalance(app, body, timestamp, from, accounts)
             return recordCardPayment(context, sender, body, timestamp, notify, parsed, fingerprint, accounts, card, from, autoAdd)
@@ -289,7 +317,7 @@ object SmsProcessor {
         if (parsed.kind != SmsKind.NORMAL || accounts.none { it.type == AccountType.CREDIT_CARD && !it.archived }) return null
         val day = java.time.Instant.ofEpochMilli(timestamp).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         val aboutCard = parsed.cardLast4.isNotEmpty() ||
-            (cardWord.containsMatchIn(body) && !body.contains("debit card", ignoreCase = true))
+            (cardWord.containsMatchIn(body) && !SmsParser.isDebitCard(body))
         return when (parsed.type) {
             TxnType.INCOME -> {
                 if (!aboutCard) return null

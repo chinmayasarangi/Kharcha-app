@@ -441,7 +441,38 @@ class Repository(
             db.accounts().update(stamped); stamped.id
         }
         onLocalChange()
+        if (stamped.debitCardNumbers != existing?.debitCardNumbers.orEmpty()) moveDebitCardPayments()
         return id
+    }
+
+    /**
+     * Puts payments already recorded from debit card SMS on the account that lists the card, leaving any whose account the user
+     * chose. Runs when a card is added to an account. Returns how many moved.
+     */
+    suspend fun moveDebitCardPayments(): Int {
+        val accounts = db.accounts().all()
+        val banks = accounts.filter { it.type != AccountType.CREDIT_CARD }
+        if (banks.all { it.debitCards.isEmpty() }) return 0
+        val categories = db.categories().all()
+        val fallback = defaultAccountId()
+        var n = 0
+        db.withTransaction {
+            for (p in db.pending().added() + db.pending().pendingNow()) {
+                if (p.type == TxnType.TRANSFER || !com.kharcha.app.sms.SmsParser.isDebitCard(p.body)) continue
+                val number = com.kharcha.app.sms.SmsParser.parse(p.body)?.last4.orEmpty()
+                val card = com.kharcha.app.sms.SmsProcessor.linkedTo(number, banks, com.kharcha.app.sms.SmsProcessor.hintsIn(p.sender)) ?: continue
+                val main = Reconcile.root(card, accounts)
+                fun inside(id: Long) = accounts.firstOrNull { it.id == id }?.let { Reconcile.root(it, accounts).id } == main.id
+                for (t in db.txns().fromAlert(p.fingerprint)) {
+                    if (t.type == TxnType.TRANSFER || inside(t.accountId) || t.accountId != (p.accountId ?: fallback)) continue
+                    db.txns().update(t.copy(accountId = Pots.route(main.id, t.categoryId, accounts, categories), updatedAt = now()))
+                    n++
+                }
+                if (p.accountId == null || !inside(p.accountId)) db.pending().update(p.copy(accountId = Pots.route(main.id, p.categoryId, accounts, categories)))
+            }
+        }
+        if (n > 0) onLocalChange()
+        return n
     }
 
     /**
@@ -676,7 +707,7 @@ class Repository(
     suspend fun smsFor(t: Txn): PendingSms? = if (t.smsRef.isEmpty()) null else db.pending().byFingerprint(t.smsRef)
 
     /** One choice on the match-accounts screen: [target] is an account uid, [NEW] to add an account for the number, or blank to skip. */
-    class AccountPick(val bank: String, val card: Boolean, val last4: String, val target: String)
+    class AccountPick(val bank: String, val card: Boolean, val last4: String, val target: String, val debitCard: Boolean = false)
 
     /** Gives each chosen account its number (so later SMS match it), or adds an account for numbers with none. Returns how many were applied. */
     suspend fun mapAccounts(picks: List<AccountPick>): Int {
@@ -686,13 +717,14 @@ class Repository(
             if (p.target == NEW) {
                 val name = p.bank.lowercase().replaceFirstChar { it.uppercase() }.let { if (p.bank.length <= 4) p.bank else it }
                 saveAccount(Account(
-                    name = if (p.card) "$name Card ••${p.last4}" else "$name ••${p.last4}", last4 = p.last4,
+                    name = if (p.card) "$name Card ••${p.last4}" else "$name ••${p.last4}",
+                    last4 = if (p.debitCard) "" else p.last4, debitCards = if (p.debitCard) p.last4 else "",
                     type = if (p.card) AccountType.CREDIT_CARD else AccountType.BANK,
                     color = db.accounts().all().firstOrNull { it.name.uppercase().replace(" ", "").contains(p.bank) }?.color ?: 0xFF1E6B52,
                 ))
             } else {
                 val a = db.accounts().all().firstOrNull { it.uid == p.target } ?: continue
-                saveAccount(a.copy(last4 = p.last4))
+                saveAccount(if (p.debitCard) a.copy(debitCards = (a.debitCardNumbers + p.last4).distinct().joinToString(", ")) else a.copy(last4 = p.last4))
             }
             n++
         }

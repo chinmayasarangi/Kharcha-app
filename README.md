@@ -189,6 +189,12 @@ When a bank SMS states a balance ("Avl bal Rs.12,345.67"), the app remembers the
 
 More → **Match accounts from SMS** reads your bank SMS (the last year, or an SMS backup file in the `{"listSms": [...]}` format) and lists the account and card numbers they mention: bank, account or card, last 4 digits, how many messages and the latest date. Each number gets a suggested app account (the bank's own account, most used number first); busy, recent card or account numbers with no matching account are suggested as new accounts. Choose, then Save: the account stores the last 4 digits and bank SMS are matched to it from then on. Nothing but the last 4 digits is kept, and the scan never leaves the phone.
 
+## Debit cards (1.3.2)
+
+A bank account can list the last 4 digits of its debit cards (Accounts -> open the account -> edit, or let **Match accounts from SMS** find them). Payments, withdrawals and refunds on
+those cards are booked to that account, or to its pot for that category. Payments already recorded from such SMS move there when the card is added, unless you had picked another account yourself.
+A debit card that isn't listed goes to the bank's own account, never to a credit card. Messages that only say "Card" are recognised by "BLOCK DC", or by an account balance and no credit limit.
+
 ## Versions
 
 | Version | What changed |
@@ -199,6 +205,7 @@ More → **Match accounts from SMS** reads your bank SMS (the last year, or an S
 | 1.2.1 | An SMS up to 6 hours late is offered as a possible duplicate |
 | 1.3 | Safe to spend, forecast, regular payments, unusual payments, salary split. Encrypted database and backups |
 | 1.3.1 | Start fresh, and one page to enter every balance |
+| 1.3.2 | Debit cards belong to a bank account; their payments go there |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 

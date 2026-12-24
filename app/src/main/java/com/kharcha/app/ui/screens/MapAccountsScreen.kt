@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import com.kharcha.app.data.AccountType
 import com.kharcha.app.data.Repository
 import com.kharcha.app.sms.AccountScan
 import com.kharcha.app.ui.MainViewModel
@@ -113,7 +114,7 @@ fun MapAccountsScreen(vm: MainViewModel, nav: NavHostController) {
             item {
                 SectionCard {
                     Text(
-                        "Your bank SMS carry the last digits of each account and card. Tell the app which of its accounts each number is, " +
+                        "Your bank SMS carry the last digits of each account, credit card and debit card. Tell the app which of its accounts each number is, " +
                             "and every SMS after that goes to the right account. Only the last 4 digits are kept, on this phone.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -137,13 +138,14 @@ fun MapAccountsScreen(vm: MainViewModel, nav: NavHostController) {
                 items(list, key = { it.key }) { f ->
                     val options = listOf("") + AccountScan.candidates(f, accounts).map { it.uid } +
                         accounts.filter { a -> !a.archived && a.parentUid.isEmpty() && a.last4.isEmpty() && AccountScan.candidates(f, accounts).none { it.uid == a.uid } && a.type == AccountScan.typeFor(f.kind) }.map { it.uid } +
+                        (if (f.kind == AccountScan.Kind.DEBIT_CARD) accounts.filter { a -> !a.archived && a.parentUid.isEmpty() && a.type == AccountType.BANK }.map { it.uid } else emptyList()) +
                         Repository.NEW
                     SectionCard {
-                        Text("${f.bank} ${if (f.kind == AccountScan.Kind.CARD) "card" else "account"} ••${f.last4}", style = MaterialTheme.typography.titleSmall)
-                        Text("${f.count} messages · last " + Instant.ofEpochMilli(f.last).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM yyyy")),
+                        Text("${f.bank} ${f.kind.label} ••${f.last4}", style = MaterialTheme.typography.titleSmall)
+                        Text("${f.count} message${if (f.count == 1) "" else "s"} · last " + Instant.ofEpochMilli(f.last).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM yyyy")),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
-                        Dropdown("This is", options.distinct(), picks[f.key] ?: "",
+                        Dropdown(if (f.kind == AccountScan.Kind.DEBIT_CARD) "Takes money from" else "This is", options.distinct(), picks[f.key] ?: "",
                             { v -> when (v) { "" -> "Not one of mine (skip)"; Repository.NEW -> "Add as a new account"; else -> accounts.first { it.uid == v }.name } },
                             { picks[f.key] = it })
                     }
@@ -153,7 +155,7 @@ fun MapAccountsScreen(vm: MainViewModel, nav: NavHostController) {
                     Button(
                         onClick = {
                             val chosen = list.filter { !picks[it.key].isNullOrEmpty() }.map {
-                                Repository.AccountPick(it.bank, it.kind == AccountScan.Kind.CARD, it.last4, picks[it.key]!!)
+                                Repository.AccountPick(it.bank, it.kind == AccountScan.Kind.CARD, it.last4, picks[it.key]!!, it.kind == AccountScan.Kind.DEBIT_CARD)
                             }
                             vm.io { vm.repo.mapAccounts(chosen) }
                             found = null

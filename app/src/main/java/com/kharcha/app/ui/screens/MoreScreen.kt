@@ -150,7 +150,7 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                     NavRow(Icons.Filled.MarkChatUnread, IosRed, "Payment notifications", "UPI, bank and email apps",
                         value = if (alerts.granted) "On" else "Off") { nav.navigate("alerts") }
                     NavRow(Icons.Filled.ContentCopy, IosOrange, "Duplicates", "The same payment reported twice", badge = duplicates.size.takeIf { it > 0 }?.toString()) { nav.navigate("duplicates") }
-                    NavRow(Icons.Filled.Link, IosBlueTint, "Match accounts from SMS", "Tell the app which account each bank number is") { nav.navigate("mapaccounts") }
+                    NavRow(Icons.Filled.Link, IosBlueTint, "Match accounts from SMS", "Which account each bank number and debit card is") { nav.navigate("mapaccounts") }
                     NavRow(Icons.Filled.Category, IosOrange, "Categories & budgets", "What you spend on, and how much") { nav.navigate("categories") }
                     NavRow(Icons.Filled.Search, IosGray, "Search transactions", null, last = true) { nav.navigate(Routes.search()) }
                 }
