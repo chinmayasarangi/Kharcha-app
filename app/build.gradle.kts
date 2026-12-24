@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,16 +15,13 @@ android {
         applicationId = "com.kharcha.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.3.4"
+        versionCode = 11
+        versionName = "1.4.0"
         vectorDrawables { useSupportLibrary = true }
         // The encryption library is native code; these cover every phone from the last decade and the emulator.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-
-    // The owner's own starting categories, budgets and accounts. Never committed; -PsampleDefaults builds without them.
-    if (!project.hasProperty("sampleDefaults")) sourceSets.getByName("main").assets.srcDir("../private/assets")
 
     buildTypes {
         release {
@@ -31,6 +30,8 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Signed with the debug key so the release APK installs without extra setup.
             signingConfig = signingConfigs.getByName("debug")
+            // Otherwise the app names the exact commit it was built from.
+            vcsInfo { include = false }
         }
     }
     compileOptions {
@@ -83,3 +84,37 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("org.json:json:20260719")
 }
+
+/**
+ * Fails the build if a finished app or bundle holds anything personal: any bundled data file (the app has none), the builder's
+ * user name or folder, or a word from private/never-publish.txt (one per line; the file itself is never committed).
+ */
+val checkNothingPersonal by tasks.registering {
+    val outputs = layout.buildDirectory.dir("outputs")
+    val list = rootProject.file("private/never-publish.txt")
+    val always = listOf(System.getProperty("user.name"), rootDir.name).filter { it.length >= 4 }
+    doLast {
+        val words = (always + if (list.exists()) list.readLines() else emptyList()).map { it.trim().lowercase() }.filter { it.length >= 4 }.distinct()
+        // Whole words only: short names also turn up inside unrelated ones.
+        val plain = words.map { String(it.toByteArray(), Charsets.ISO_8859_1) }
+        val whole = plain.map { Regex("(?<![a-z0-9])" + Regex.escape(it) + "(?![a-z0-9])") }
+        val apps = outputs.get().asFile.walk().filter { it.isFile && (it.extension == "apk" || it.extension == "aab") && "androidTest" !in it.path }.toList()
+        val found = ArrayList<String>()
+        for (f in apps) ZipFile(f).use { z ->
+            for (e in z.entries()) {
+                if (Regex("(^|/)assets/(?!dexopt/).+").containsMatchIn(e.name)) found += "${f.name}: unexpected file ${e.name}"
+                // One byte per character, so binary files can be searched like text.
+                val text = z.getInputStream(e).use { String(it.readBytes(), Charsets.ISO_8859_1) }.lowercase()
+                val wide = text.replace("\u0000", "")
+                // The word itself isn't printed: build logs get shared.
+                plain.forEachIndexed { i, w ->
+                    // The plain search is quick and rules out nearly everything.
+                    if (listOf(text, wide).any { w in it && whole[i].containsMatchIn(it) }) found += "${f.name}: ${e.name} contains private word no. ${i + 1}"
+                }
+            }
+        }
+        if (found.isNotEmpty()) throw GradleException("Personal details in the app:\n" + found.joinToString("\n"))
+        logger.lifecycle("Nothing personal in ${apps.size} app file(s), ${words.size} words checked")
+    }
+}
+tasks.matching { it.name in setOf("assembleRelease", "assembleDebug", "bundleRelease") }.configureEach { finalizedBy(checkNothingPersonal) }

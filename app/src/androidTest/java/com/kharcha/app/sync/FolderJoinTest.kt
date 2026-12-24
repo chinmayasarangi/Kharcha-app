@@ -25,7 +25,7 @@ class FolderJoinTest {
 
     private fun phone(name: String) = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build().also { dbs += it }
-        Seed.seedIfEmpty(db)
+        Seed.seedIfEmpty(db, testAccounts)
         Phone(name, db, remote, sharedFolder = true).also { it.repo.ensureSelf() }
     }
 

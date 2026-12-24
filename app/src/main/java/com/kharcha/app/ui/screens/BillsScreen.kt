@@ -87,7 +87,7 @@ fun BillsScreen(vm: MainViewModel, nav: NavHostController) {
     val inactive = bills.filter { !it.active }
 
     fun newBill(): Bill {
-        val acc = accounts.firstOrNull { it.name == com.kharcha.app.data.Seed.DEFAULT_EXPENSE_ACCOUNT } ?: accounts.firstOrNull()
+        val acc = com.kharcha.app.data.MainAccounts.spending(accounts)
         return Bill(name = "", amount = 0.0, accountId = acc?.id ?: 0, nextDue = today)
     }
 
@@ -144,7 +144,7 @@ fun BillsScreen(vm: MainViewModel, nav: NavHostController) {
         onDismissRequest = { confirmTemplate = false },
         title = { Text("Add monthly plan?") },
         text = {
-            Text("Adds the usual monthly bills and transfers as reminders due on the 1st. " +
+            Text("Adds a few common monthly bills as reminders due on the 1st. " +
                 "You can edit amounts, switch on auto-record, or delete any of them.")
         },
         confirmButton = {
@@ -159,18 +159,10 @@ fun BillsScreen(vm: MainViewModel, nav: NavHostController) {
 
 private suspend fun addPlan(vm: MainViewModel, categories: List<Category>, accounts: List<Account>) {
     val due = LocalDate.now().withDayOfMonth(1).plusMonths(1).toEpochDay()
-    fun acc(name: String) = accounts.firstOrNull { it.name == name }?.id
-    val exp = acc(com.kharcha.app.data.Seed.DEFAULT_EXPENSE_ACCOUNT) ?: accounts.firstOrNull()?.id ?: return
-    val salary = acc(com.kharcha.app.data.Seed.DEFAULT_INCOME_ACCOUNT) ?: exp
-    vm.app.defaults.plan.forEach { e ->
-        if (e.to.isNotEmpty()) {
-            val to = acc(e.to) ?: return@forEach
-            vm.repo.saveBill(Bill(name = e.name, amount = e.amount, type = TxnType.TRANSFER, accountId = salary, toAccountId = to, nextDue = due))
-        } else {
-            val c = categories.firstOrNull { it.parentId == null && it.name == e.category }
-            vm.repo.saveBill(Bill(name = e.name, amount = e.amount, categoryId = c?.id,
-                subCategoryId = categories.firstOrNull { c != null && it.parentId == c.id && it.name == e.sub }?.id, accountId = acc(e.from) ?: exp, nextDue = due))
-        }
+    val account = com.kharcha.app.data.MainAccounts.spending(accounts)?.id ?: return
+    com.kharcha.app.data.Seed.monthlyPlan.forEach { e ->
+        val c = categories.firstOrNull { it.parentId == null && it.name == e.category }
+        vm.repo.saveBill(Bill(name = e.name, amount = e.amount, categoryId = c?.id, accountId = account, nextDue = due))
     }
 }
 

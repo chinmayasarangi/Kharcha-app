@@ -7,7 +7,7 @@ import org.junit.Test
 class PotsTest {
     private val bank = Account(id = 1, uid = "b", name = "Main")
     private val study = Account(id = 2, uid = "s", name = "Study", parentUid = "b", routeCats = "c-study")
-    private val sink = Account(id = 3, uid = "k", name = "Sinking", parentUid = "b", routeCats = "c-wants,c-gift")
+    private val sink = Account(id = 3, uid = "k", name = "Holiday", parentUid = "b", routeCats = "c-wants,c-gift")
     private val cats = listOf(
         Category(id = 10, uid = "c-study", name = "Studies", type = TxnType.EXPENSE),
         Category(id = 11, uid = "c-wants", name = "Wants", type = TxnType.EXPENSE),
@@ -29,7 +29,7 @@ class BankGroupTest {
         Account(id = id, uid = "u$id", name = name, type = type, parentUid = parent, archived = archived)
 
     @Test fun groupsEveryBankIncludingSingleAccounts() {
-        val g = Pots.bankGroups(listOf(a(1, "HDFC - Study"), a(2, "HDFC - Extra"), a(3, "Axis - Salary"), a(4, "Cash"), a(5, "Amex - Card", AccountType.CREDIT_CARD)))
+        val g = Pots.bankGroups(listOf(a(1, "HDFC - Holiday"), a(2, "HDFC - Gifts"), a(3, "Axis - Main"), a(4, "Cash"), a(5, "Amex - Card", AccountType.CREDIT_CARD)))
         assertEquals(setOf("HDFC", "Axis"), g.map { it.bank }.toSet())
         assertEquals(2, g.first { it.bank == "HDFC" }.members.size)
     }

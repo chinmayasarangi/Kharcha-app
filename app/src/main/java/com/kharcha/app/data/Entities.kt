@@ -103,7 +103,7 @@ data class Txn(
     val categoryId: Long? = null,
     val subCategoryId: Long? = null,
     val accountId: Long,
-    /** Destination account for transfers (e.g. "Salary Axis -> Travel KOTAK"). */
+    /** Destination account for transfers (e.g. "Salary" -> "Holiday"). */
     val toAccountId: Long? = null,
     val timestamp: Long,
     val merchant: String = "",

@@ -5,9 +5,9 @@ build/
 *.iml
 captures/
 .kotlin/
-# The owner's own budgets, accounts and shops
+# The owner's own words to keep out of the app
 /private/
-# Built APKs and source archives contain them too
+# Built APKs and source archives. Those before 1.4.0 contain the owner's own budgets, accounts and shops
 /releases/
 *.apk
 *.jks

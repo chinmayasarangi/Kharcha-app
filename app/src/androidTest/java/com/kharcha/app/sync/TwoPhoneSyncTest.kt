@@ -19,6 +19,12 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/** Made-up accounts for tests that move money between named accounts. */
+internal val testAccounts = listOf(
+    Seed.SeedAccount("Cash", com.kharcha.app.data.AccountType.CASH, 0xFF6D4C41), Seed.SeedAccount("Alpha - Salary", com.kharcha.app.data.AccountType.BANK, 0xFF1565C0),
+    Seed.SeedAccount("Alpha - Spending", com.kharcha.app.data.AccountType.BANK, 0xFF1565C0), Seed.SeedAccount("Beta - Holiday", com.kharcha.app.data.AccountType.BANK, 0xFFED1C24),
+)
+
 /** In-memory stand-in for the Drive app folder shared by both phones. */
 class FakeRemote : RemoteStore {
     private val files = LinkedHashMap<String, Pair<String, String>>() // id -> (name, content)
@@ -53,7 +59,7 @@ class Phone(val name: String, val db: AppDatabase, val remote: RemoteStore, shar
 
     suspend fun accountId(accName: String) = db.accounts().all().first { it.name == accName }.id
     suspend fun catId(catName: String) = db.categories().all().first { it.name == catName && it.parentId == null }.id
-    suspend fun addTxn(amount: Double, merchant: String, cat: String = "Grocery/Food", acc: String = "Axis - Exp"): Long =
+    suspend fun addTxn(amount: Double, merchant: String, cat: String = "Grocery/Food", acc: String = "Alpha - Spending"): Long =
         repo.saveTxn(Txn(type = TxnType.EXPENSE, amount = amount, categoryId = catId(cat), accountId = accountId(acc),
             timestamp = System.currentTimeMillis(), merchant = merchant))
     suspend fun txns() = db.txns().all().sortedBy { it.merchant }
@@ -73,7 +79,7 @@ class TwoPhoneSyncTest {
         remote = FakeRemote()
         val dbA = newDb(); val dbB = newDb()
         // Both phones install the app and seed the same defaults independently, as on real devices.
-        Seed.seedIfEmpty(dbA); Seed.seedIfEmpty(dbB)
+        Seed.seedIfEmpty(dbA, testAccounts); Seed.seedIfEmpty(dbB, testAccounts)
         a = Phone("phoneA", dbA, remote); b = Phone("phoneB", dbB, remote)
         a.repo.ensureSelf(); b.repo.ensureSelf()
     }
@@ -97,7 +103,7 @@ class TwoPhoneSyncTest {
         assertEquals(450.0, t.amount, 0.001)
         // References were rebuilt against phone B's own ids.
         assertEquals("Grocery/Food", b.db.categories().get(t.categoryId!!)!!.name)
-        assertEquals("Axis - Exp", b.db.accounts().get(t.accountId)!!.name)
+        assertEquals("Alpha - Spending", b.db.accounts().get(t.accountId)!!.name)
     }
 
     @Test fun bothPhonesAddDifferentTransactionsAndConverge() = runBlocking {
@@ -146,13 +152,13 @@ class TwoPhoneSyncTest {
     @Test fun customCategoryAndBudgetSyncAndBalancesMatch() = runBlocking {
         val id = a.repo.saveCategory(com.kharcha.app.data.Category(name = "Pets", budget = 1500.0))
         a.addTxn(300.0, "Vet", cat = "Pets")
-        val acc = a.db.accounts().all().first { it.name == "Axis - Exp" }
+        val acc = a.db.accounts().all().first { it.name == "Alpha - Spending" }
         a.repo.saveAccount(acc.copy(openingBalance = 50_000.0))
         a.sync(); b.sync()
         val pets = b.db.categories().all().first { it.name == "Pets" }
         assertEquals(1500.0, pets.budget, 0.001)
         assertEquals(pets.id, b.txns().single().categoryId)
-        assertEquals(50_000.0, b.db.accounts().all().first { it.name == "Axis - Exp" }.openingBalance, 0.001)
+        assertEquals(50_000.0, b.db.accounts().all().first { it.name == "Alpha - Spending" }.openingBalance, 0.001)
         assertNotNull(id)
     }
 
@@ -169,12 +175,12 @@ class TwoPhoneSyncTest {
     }
 
     @Test fun transferBetweenAccountsKeepsBothEnds() = runBlocking {
-        a.repo.saveTxn(Txn(type = TxnType.TRANSFER, amount = 12_500.0, accountId = a.accountId("Axis - Salary"),
-            toAccountId = a.accountId("Kotak - Travel"), timestamp = System.currentTimeMillis()))
+        a.repo.saveTxn(Txn(type = TxnType.TRANSFER, amount = 12_500.0, accountId = a.accountId("Alpha - Salary"),
+            toAccountId = a.accountId("Beta - Holiday"), timestamp = System.currentTimeMillis()))
         a.sync(); b.sync()
         val t = b.txns().single()
-        assertEquals("Axis - Salary", b.db.accounts().get(t.accountId)!!.name)
-        assertEquals("Kotak - Travel", b.db.accounts().get(t.toAccountId!!)!!.name)
+        assertEquals("Alpha - Salary", b.db.accounts().get(t.accountId)!!.name)
+        assertEquals("Beta - Holiday", b.db.accounts().get(t.toAccountId!!)!!.name)
     }
 
     @Test fun repeatedSyncWithoutChangesUploadsNothing() = runBlocking {
@@ -191,7 +197,7 @@ class TwoPhoneSyncTest {
 
     @Test fun scheduledBillRecordedOnBothPhonesBecomesOneTransaction() = runBlocking {
         val billId = a.repo.saveBill(com.kharcha.app.data.Bill(
-            name = "Maid", amount = 3500.0, accountId = a.accountId("Axis - Exp"), nextDue = 20_000, autoAdd = true))
+            name = "Maid", amount = 3500.0, accountId = a.accountId("Alpha - Spending"), nextDue = 20_000, autoAdd = true))
         a.sync(); b.sync()
         // Both phones' schedulers run on the due date.
         a.repo.db.bills().get(billId)!!.let { a.repo.payBill(it, onDueDate = true) }
@@ -250,13 +256,13 @@ class TwoPhoneSyncTest {
     @Test fun paidByCanBeChosenWhenAddingForSomeoneElse() = runBlocking {
         a.sync(); b.sync(); a.sync()
         a.repo.saveTxn(Txn(type = TxnType.EXPENSE, amount = 75.0, categoryId = a.catId("Grocery/Food"),
-            accountId = a.accountId("Axis - Exp"), timestamp = System.currentTimeMillis(), merchant = "ForBob", owner = b.me))
+            accountId = a.accountId("Alpha - Spending"), timestamp = System.currentTimeMillis(), merchant = "ForBob", owner = b.me))
         a.sync(); b.sync()
         assertEquals(b.me, b.txns().single().owner)
     }
 
     @Test fun transactionsFromBeforeHouseholdsExistGoToThePhoneOwner() = runBlocking {
-        a.db.txns().insert(Txn(uid = "legacy1", type = TxnType.EXPENSE, amount = 10.0, accountId = a.accountId("Axis - Exp"),
+        a.db.txns().insert(Txn(uid = "legacy1", type = TxnType.EXPENSE, amount = 10.0, accountId = a.accountId("Alpha - Spending"),
             timestamp = 1L, merchant = "old"))
         a.repo.ensureSelf()
         assertEquals(a.me, a.db.txns().all().single().owner)

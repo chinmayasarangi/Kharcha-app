@@ -1,8 +1,8 @@
 package com.kharcha.app.data
 
 /**
- * The categories and accounts a new install starts with: a neutral sample here, or the user's own [Defaults] when the app was built
- * with them. Everything can be edited in the app.
+ * The categories and accounts every new install starts with. The same for everyone, with no budgets, banks or people in it:
+ * the user fills in their own in the app.
  */
 object Seed {
 
@@ -17,19 +17,18 @@ object Seed {
     )
 
     val categories = listOf(
-        SeedCat("Maintenance", CategoryGroup.NEEDS, 0.0, "home", 0xFF5C6BC0, listOf("Maintain/Electricity")),
+        SeedCat("Maintenance", CategoryGroup.NEEDS, 0.0, "home", 0xFF5C6BC0, listOf("Rent", "Society charges")),
         SeedCat("Electricity", CategoryGroup.NEEDS, 0.0, "bolt", 0xFFFFB300, listOf("Electricity Bill")),
         SeedCat("Maid/Cook", CategoryGroup.NEEDS, 0.0, "cleaning", 0xFF8D6E63, listOf("Salary")),
-        SeedCat("Grocery/Food", CategoryGroup.NEEDS, 0.0, "grocery", 0xFF43A047, listOf("Monthly Grocery", "Grocery Transfer", "Food Ordering")),
-        SeedCat("Transportation", CategoryGroup.NEEDS, 0.0, "car", 0xFF1E88E5, listOf("Car & Bike Petrol", "Extra")),
+        SeedCat("Grocery/Food", CategoryGroup.NEEDS, 0.0, "grocery", 0xFF43A047, listOf("Monthly Grocery", "Food Ordering")),
+        SeedCat("Transportation", CategoryGroup.NEEDS, 0.0, "car", 0xFF1E88E5, listOf("Petrol", "Extra")),
         SeedCat("Parlor/Salon", CategoryGroup.NEEDS, 0.0, "salon", 0xFFEC407A, emptyList()),
         SeedCat("Medical Expenses", CategoryGroup.NEEDS, 0.0, "medical", 0xFFE53935, listOf("Consultation")),
-        SeedCat("Subscriptions", CategoryGroup.NEEDS, 0.0, "news", 0xFF78909C, listOf("News Paper etc.")),
-        SeedCat("Bills/Recharges", CategoryGroup.NEEDS, 0.0, "receipt", 0xFF00ACC1, listOf("Bills")),
-        SeedCat("Car-Bike & NewsPaper", CategoryGroup.NEEDS, 0.0, "bike", 0xFF546E7A, listOf("Subscription")),
+        SeedCat("Subscriptions", CategoryGroup.NEEDS, 0.0, "news", 0xFF78909C, listOf("Newspaper")),
+        SeedCat("Bills/Recharges", CategoryGroup.NEEDS, 0.0, "receipt", 0xFF00ACC1, listOf("Bills", "Mobile Recharge", "Gas Bill")),
         SeedCat("Miscellaneous", CategoryGroup.NEEDS, 0.0, "misc", 0xFF9E9E9E, listOf("Miscellaneous")),
-        SeedCat("Wants & Sinking Fund", CategoryGroup.WANTS, 0.0, "shopping", 0xFFAB47BC, listOf("Shopping", "Gifts", "Maintain", "Car", "Bike", "Entertainment", "Mobile Recharge", "Gas Bill", "OTT")),
-        SeedCat("Cricket&Gym", CategoryGroup.WANTS, 0.0, "fitness", 0xFFFF7043, listOf("Cricket", "Cult/gym")),
+        SeedCat("Shopping & Leisure", CategoryGroup.WANTS, 0.0, "shopping", 0xFFAB47BC, listOf("Shopping", "Gifts", "Entertainment", "OTT")),
+        SeedCat("Fitness & Sports", CategoryGroup.WANTS, 0.0, "fitness", 0xFFFF7043, listOf("Gym", "Sports")),
         SeedCat("Studies", CategoryGroup.WANTS, 0.0, "school", 0xFF3949AB, listOf("Studies")),
         SeedCat("Travel", CategoryGroup.WANTS, 0.0, "flight", 0xFF26A69A, listOf("Travel")),
         SeedCat("Investments & Insurance", CategoryGroup.SAVINGS, 0.0, "invest", 0xFF2E7D32, listOf("MF & PPF", "Life Insurance")),
@@ -45,21 +44,16 @@ object Seed {
 
     val accounts = listOf(
         SeedAccount("Cash", AccountType.CASH, 0xFF6D4C41),
-        SeedAccount("Axis - Salary", AccountType.BANK, 0xFF97144D),
-        SeedAccount("Axis - Exp", AccountType.BANK, 0xFF97144D),
-        SeedAccount("HDFC - Study", AccountType.BANK, 0xFF004C8F),
-        SeedAccount("Kotak - Travel", AccountType.BANK, 0xFFED1C24),
-        SeedAccount("ICICI Card", AccountType.CREDIT_CARD, 0xFFB02A30),
+        SeedAccount("Bank account", AccountType.BANK, 0xFF1565C0),
     )
 
-    val sample = Defaults(
-        categories, accounts,
-        plan = listOf(
-            Defaults.Planned("Maintenance", 1000.0, category = "Maintenance"),
-            Defaults.Planned("Electricity bill", 1000.0, category = "Electricity"),
-            Defaults.Planned("Transfer to Travel", 1000.0, to = "Kotak - Travel"),
-        ),
-        vendors = emptyList(),
+    /** A monthly bill to start from; the amounts are only placeholders. */
+    class SeedBill(val name: String, val amount: Double, val category: String)
+
+    val monthlyPlan = listOf(
+        SeedBill("Rent / maintenance", 1000.0, "Maintenance"),
+        SeedBill("Electricity bill", 1000.0, "Electricity"),
+        SeedBill("Mobile and internet", 1000.0, "Bills/Recharges"),
     )
 
     // Deterministic sync ids: both phones seed the same defaults, which must merge into one record, not two.
@@ -67,12 +61,9 @@ object Seed {
     fun subUid(parent: String, name: String) = "cat:" + parent.lowercase() + "/" + name.lowercase()
     fun accUid(name: String) = "acc:" + name.lowercase()
 
-    const val DEFAULT_EXPENSE_ACCOUNT = "Axis - Exp"
-    const val DEFAULT_INCOME_ACCOUNT = "Axis - Salary"
-
-    suspend fun seedIfEmpty(db: AppDatabase, d: Defaults = sample) {
+    suspend fun seedIfEmpty(db: AppDatabase, accounts: List<SeedAccount> = this.accounts) {
         if (db.categories().count() > 0) return
-        d.categories.forEachIndexed { i, sc ->
+        categories.forEachIndexed { i, sc ->
             val parentId = db.categories().insert(
                 Category(
                     uid = catUid(sc.name), name = sc.name, type = sc.type, group = sc.group, icon = sc.icon,
@@ -88,7 +79,7 @@ object Seed {
                 )
             }
         }
-        db.accounts().insertAll(d.accounts.mapIndexed { i, a ->
+        db.accounts().insertAll(accounts.mapIndexed { i, a ->
             Account(uid = accUid(a.name), name = a.name, type = a.type, color = a.color, sortOrder = i)
         })
         // Each bank starts as one account with its "Bank - purpose" accounts as pots inside it.

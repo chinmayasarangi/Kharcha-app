@@ -24,7 +24,7 @@ class SmsLearningTest {
     @Before fun setUp() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
             .allowMainThreadQueries().build()
-        Seed.seedIfEmpty(db)
+        Seed.seedIfEmpty(db, testAccounts)
         p = Phone("solo", db, FakeRemote())
     }
 
@@ -58,7 +58,7 @@ class SmsLearningTest {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         fun db() = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build()
         val a = Phone("a", db(), remote); val b = Phone("b", db(), remote)
-        Seed.seedIfEmpty(a.db); Seed.seedIfEmpty(b.db)
+        Seed.seedIfEmpty(a.db, testAccounts); Seed.seedIfEmpty(b.db, testAccounts)
         a.addTxn(100.0, "Raju Kirana", cat = "Studies")
         a.sync(); b.sync()
         val cats = b.db.categories().all()

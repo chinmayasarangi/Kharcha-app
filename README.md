@@ -1,7 +1,7 @@
 # Kharcha: Android expense tracker
 
 A personal money manager for Android (Kotlin + Jetpack Compose + Room), modeled on the Axio / Walnut style of tracking.
-Starting categories and accounts are a neutral sample; everything can be edited in the app (see **Your own defaults**).
+Starting categories and accounts are a neutral sample; everything can be edited in the app (see **Nothing personal in the app**).
 
 ## Features
 
@@ -53,11 +53,11 @@ When money comes back for something you paid (an office claim, a friend's share 
 - **Scheduled payments:** each due payment has a fixed id (`bill:<uid>:<day>`), so overlapping background runs record it once. Failed runs are retried by WorkManager.
 - **Writes:** every multi-step change runs in one database transaction (a reimbursement with its SMS status, a scheduled payment with its next date, a category with its sub-categories). Screens go through `Repository` and never touch the database directly.
 
-## Your own defaults
+## Nothing personal in the app
 
-A new install starts with the sample in `data/Seed.kt`. To start with your own categories, budgets, accounts, monthly plan and local shops, put them in
-`private/assets/my-defaults.json` before building (the format is in `data/Defaults.kt`). The `private/` folder is ignored by git, so it is never published.
-`-PsampleDefaults` builds without it.
+Every install starts the same: neutral categories without budgets, a "Cash" and a "Bank account" (`data/Seed.kt`), and no bills or transactions. Each person's own details exist only on
+their phone. There is no way to build someone's own data in, and `checkNothingPersonal` runs after every app build: it fails if the finished file holds any bundled data file, the
+builder's user name or folder, or a word listed in `private/never-publish.txt` (one per line, never committed).
 
 ## Build
 
@@ -177,13 +177,13 @@ Connect the phone that has your real data first; the second phone then merges wi
 
 ## Pots (sub-accounts)
 
-For one bank account split into purposes (Study, Sinking fund…), open the pot account → edit → **Pot inside** and pick the main account. Pots are listed under it on Accounts, and the main account row shows the combined balance. Pick the categories whose spends should go to the pot: a bank SMS only names the main account, so an SMS expense in those categories is booked to the pot, and anything else stays in the main account. Money moves between a pot and its main account as an ordinary transfer. Pots sync and back up like other accounts.
+For one bank account split into purposes (Holiday, Emergency…), open the pot account → edit → **Pot inside** and pick the main account. Pots are listed under it on Accounts, and the main account row shows the combined balance. Pick the categories whose spends should go to the pot: a bank SMS only names the main account, so an SMS expense in those categories is booked to the pot, and anything else stays in the main account. Money moves between a pot and its main account as an ordinary transfer. Pots sync and back up like other accounts.
 
 ## Bank balance check
 
 When a bank SMS states a balance ("Avl bal Rs.12,345.67"), the app remembers the newest one for that account (on this phone only). The account page then shows "Bank balance check": what the bank said, what the app adds up to at that moment (the account plus its pots, ignoring later transactions), and the difference. "Match the bank" adjusts the account's opening balance by the difference. A difference usually means a missing transaction or a wrong opening balance, so look for a missing one first. Credit cards are not checked.
 
-**Group by bank:** accounts named "HDFC - Study", "HDFC - Extra" and so on can be put inside one "HDFC" account in one tap (a card at the top of Accounts offers it whenever two or more accounts share a bank prefix). Bank SMS are then matched to the bank account and routed to a pot by category.
+**Group by bank:** accounts named "HDFC - Holiday", "HDFC - Gifts" and so on can be put inside one "HDFC" account in one tap (a card at the top of Accounts offers it whenever two or more accounts share a bank prefix). Bank SMS are then matched to the bank account and routed to a pot by category.
 
 ## Match accounts from SMS
 
@@ -208,6 +208,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.3.2 | Debit cards belong to a bank account; their payments go there |
 | 1.3.3 | No "may run short" warning for an account whose balance hasn't been entered |
 | 1.3.4 | Less background work, for the battery |
+| 1.4.0 | The same neutral start for every user; nothing of the builder's own is in the app |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 

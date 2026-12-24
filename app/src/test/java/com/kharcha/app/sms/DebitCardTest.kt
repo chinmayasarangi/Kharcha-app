@@ -12,7 +12,7 @@ class DebitCardTest {
     private val hdfcCard = Account(id = 2, uid = "hc", name = "HDFC Card", type = AccountType.CREDIT_CARD, last4 = "2222")
     private val sbiA = Account(id = 3, uid = "sa", name = "SBI One", last4 = "3333")
     private val sbiB = Account(id = 4, uid = "sb", name = "SBI Two", last4 = "4444", debitCards = "5555")
-    private val pot = Account(id = 5, uid = "p", name = "HDFC - Study", parentUid = "h")
+    private val pot = Account(id = 5, uid = "p", name = "HDFC - Holiday", parentUid = "h")
     private val kotak = Account(id = 6, uid = "k", name = "Kotak", debitCards = "4141")
     // Credit cards and the pot first, so nothing passes by luck of the order.
     private val all = listOf(hdfcCard, pot, sbiA, hdfc, sbiB, kotak)

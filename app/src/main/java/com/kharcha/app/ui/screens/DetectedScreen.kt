@@ -48,7 +48,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.kharcha.app.data.PendingStatus
-import com.kharcha.app.data.Seed
+import com.kharcha.app.data.MainAccounts
 import com.kharcha.app.data.TxnType
 import com.kharcha.app.sms.SmsProcessor
 import com.kharcha.app.ui.MainViewModel
@@ -77,7 +77,7 @@ fun DetectedScreen(vm: MainViewModel, nav: NavHostController) {
     var askDays by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf<Long?>(null) }
 
-    val fallbackAccount = accounts.firstOrNull { it.name == Seed.DEFAULT_EXPENSE_ACCOUNT }?.id ?: accounts.firstOrNull()?.id ?: 0L
+    val fallbackAccount = MainAccounts.spending(accounts)?.id ?: 0L
 
     fun scan(days: Int) {
         scanning = true

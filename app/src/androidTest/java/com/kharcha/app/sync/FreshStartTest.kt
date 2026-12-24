@@ -104,7 +104,7 @@ class FreshStartTest {
 
     private suspend fun phone(name: String, remote: RemoteStore): Phone {
         val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build().also { dbs += it }
-        Seed.seedIfEmpty(db, app.defaults)
+        Seed.seedIfEmpty(db)
         return Phone(name, db, remote)
     }
     private suspend fun Phone.spend(amount: Double) =

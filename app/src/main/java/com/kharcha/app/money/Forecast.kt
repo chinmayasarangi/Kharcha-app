@@ -10,7 +10,7 @@ import com.kharcha.app.data.Loan
 import com.kharcha.app.data.LoanMath
 import com.kharcha.app.data.Reconcile
 import com.kharcha.app.data.Repository
-import com.kharcha.app.data.Seed
+import com.kharcha.app.data.MainAccounts
 import com.kharcha.app.data.Txn
 import com.kharcha.app.data.TxnType
 import com.kharcha.app.util.Fmt
@@ -41,8 +41,7 @@ class Books(
     fun isCard(id: Long?) = id != null && byId[id]?.type == AccountType.CREDIT_CARD
     /** The real bank account an account's money sits in. */
     fun root(id: Long): Long = byId[id]?.let { Reconcile.root(it, accounts).id } ?: id
-    val defaultAccount: Long? get() = (live.firstOrNull { it.name == Seed.DEFAULT_EXPENSE_ACCOUNT }
-        ?: live.firstOrNull { it.type == AccountType.BANK } ?: live.firstOrNull())?.id
+    val defaultAccount: Long? get() = MainAccounts.spending(live)?.id
 
     /** Each earner's latest salary, this phone's owner first. */
     val salaries: List<Txn> by lazy {
@@ -151,10 +150,12 @@ object Forecast {
     }
 
     /** Counted unless the user chooses otherwise: bank accounts and cash, but not pots, except the pots everyday money is kept in. */
-    fun defaultCounted(accounts: List<Account>): Set<Long> = accounts.filter {
-        !it.archived && it.includeInTotal && (it.type == AccountType.BANK || it.type == AccountType.CASH) &&
-            (it.parentUid.isEmpty() || it.name == Seed.DEFAULT_EXPENSE_ACCOUNT || it.name == Seed.DEFAULT_INCOME_ACCOUNT)
-    }.map { it.id }.toSet()
+    fun defaultCounted(accounts: List<Account>): Set<Long> {
+        val everyday = setOf(MainAccounts.namedSpending(accounts)?.id, MainAccounts.namedIncome(accounts)?.id)
+        return accounts.filter {
+            !it.archived && it.includeInTotal && (it.type == AccountType.BANK || it.type == AccountType.CASH) && (it.parentUid.isEmpty() || it.id in everyday)
+        }.map { it.id }.toSet()
+    }
 
     /** Money in a real bank account with all its pots. Archived pots still hold their money, so they count too. */
     private fun whole(b: Books, root: Long) = b.accounts.filter { b.root(it.id) == root }.sumOf { b.balances[it.id] ?: 0.0 }

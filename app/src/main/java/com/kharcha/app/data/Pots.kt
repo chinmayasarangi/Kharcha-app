@@ -1,7 +1,7 @@
 package com.kharcha.app.data
 
 /**
- * Pots are sub-accounts inside one real bank account (e.g. "Study" and "Sinking fund" inside a savings account).
+ * Pots are sub-accounts inside one real bank account (e.g. "Holiday" and "Emergency" inside a savings account).
  * A bank SMS names only the real account, so the pot is chosen from the transaction's category.
  */
 object Pots {
@@ -11,7 +11,7 @@ object Pots {
     class BankGroup(val bank: String, val members: List<Account>, val existing: Account?)
 
     /**
-     * Accounts named "<Bank> - <purpose>" (e.g. "HDFC - Study") that belong together: every bank that has one or more of them
+     * Accounts named "<Bank> - <purpose>" (e.g. "HDFC - Holiday") that belong together: every bank that has one or more of them
      * not yet inside another account. [BankGroup.existing] is an account already named just "<Bank>", if any.
      */
     fun bankGroups(accounts: List<Account>): List<BankGroup> {

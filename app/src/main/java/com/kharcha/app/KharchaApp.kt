@@ -46,8 +46,6 @@ class KharchaApp : Application() {
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> com.kharcha.app.util.SafeLog.w("Background task failed", e) }
     )
 
-    val defaults: com.kharcha.app.data.Defaults by lazy { com.kharcha.app.data.Defaults.load(this) }
-
     /** App lock: whether the user has unlocked since this process started, and when the app last left the screen. */
     var unlocked = false
     var leftAt = 0L
@@ -83,14 +81,13 @@ class KharchaApp : Application() {
         bankBalances = com.kharcha.app.data.BankBalances(this, storage.sealer).also { it.sealAll() }
         moneyPrefs = com.kharcha.app.money.MoneyPrefs(this, storage.sealer)
         repo = Repository(db, myPersonId = { prefs.personId }, notes = com.kharcha.app.data.SavedDuplicateNotes(this)) { SyncManager.requestSoon(this) }
-        com.kharcha.app.sms.MerchantDirectory.local = defaults.vendors
         Notifier.createChannels(this)
         // The daily and six-hourly jobs outlive the app's process; only an update can change them.
         val app = getSharedPreferences("app", MODE_PRIVATE)
         val version = packageManager.getPackageInfo(packageName, 0).let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) }
         val updated = app.getLong("jobsFrom", 0) != version
         appScope.launch {
-            Seed.seedIfEmpty(db, defaults)
+            Seed.seedIfEmpty(db)
             repo.ensureSelf()
             // Phones that already had data get the same bank/pot layout once (a fresh install is seeded that way).
             val done = getSharedPreferences("migrations", MODE_PRIVATE)

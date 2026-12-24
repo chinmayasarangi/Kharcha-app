@@ -24,36 +24,36 @@ import com.kharcha.app.work.Notifier
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Default merchant keyword -> (category, sub-category) guesses, using the default category names. */
+/** Default merchant keyword -> (category, sub-category) guesses, using the default category names (see [place]). */
 object CategoryGuesser {
     private val keywords: List<Pair<List<String>, Pair<String, String?>>> = listOf(
         listOf("swiggy", "zomato", "eternal", "eatsure", "dominos", "pizza", "kfc", "mcdonald", "burger", "restaurant", "cafe",
             "canteen", "tiffin", "dosa", "sweets", "bakery", "juice", "lassi", "momo", "eazydiner", "smoor") to ("Grocery/Food" to "Food Ordering"),
         listOf("bigbasket", "blinkit", "blinkmerce", "zepto", "instamart", "dmart", "d-mart", "grofers", "jiomart", "more retail",
-            "reliance fresh", "star market", "grocery", "supermarket", "fruit", "vegetable", "fish", "nonveg", "chicken", "dairy") to ("Grocery/Food" to "Monthly Grocery"),
+            "reliance fresh", "grocery", "supermarket", "fruit", "vegetable", "fish", "nonveg", "chicken", "dairy") to ("Grocery/Food" to "Monthly Grocery"),
         listOf("petrol", "fuel", "hpcl", "hp pay", "iocl", "bpcl", "indianoil", "indian oil", "shell", "bharat petroleum",
-            "filling station", "petroleum") to ("Transportation" to "Car & Bike Petrol"),
+            "filling station", "petroleum") to ("Transportation" to "Petrol"),
         listOf("uber", "olacabs", "ola cabs", "rapido", "metro", "fastag", "toll", "parking") to ("Transportation" to "Extra"),
-        listOf("amazon", "flipkart", "myntra", "ajio", "nykaa", "meesho", "tata cliq", "croma", "decathlon") to ("Wants & Sinking Fund" to "Shopping"),
-        listOf("netflix", "hotstar", "primevideo", "prime video", "spotify", "youtube", "sonyliv", "zee5", "jiocinema", "times prime") to ("Wants & Sinking Fund" to "OTT"),
+        listOf("amazon", "flipkart", "myntra", "ajio", "nykaa", "meesho", "tata cliq", "croma", "decathlon") to ("Shopping & Leisure" to "Shopping"),
+        listOf("netflix", "hotstar", "primevideo", "prime video", "spotify", "youtube", "sonyliv", "zee5", "jiocinema", "times prime") to ("Shopping & Leisure" to "OTT"),
         listOf("claude", "anthropic", "openai", "chatgpt") to ("Studies" to "Studies"),
-        listOf("airtel", "jio", "vodafone", "vi recharge", "bsnl", "recharge") to ("Wants & Sinking Fund" to "Mobile Recharge"),
-        listOf("bookmyshow", "book my sho", "pvr", "inox", "cinema") to ("Wants & Sinking Fund" to "Entertainment"),
-        listOf("indane", "hp gas", "bharatgas", "gas") to ("Wants & Sinking Fund" to "Gas Bill"),
+        listOf("airtel", "jio", "vodafone", "vi recharge", "bsnl", "recharge") to ("Bills/Recharges" to "Mobile Recharge"),
+        listOf("bookmyshow", "book my sho", "pvr", "inox", "cinema") to ("Shopping & Leisure" to "Entertainment"),
+        listOf("indane", "hp gas", "bharatgas", "gas") to ("Bills/Recharges" to "Gas Bill"),
         listOf("bescom", "electricity", "tneb", "msedcl", "tata power", "adani elec", "power") to ("Electricity" to "Electricity Bill"),
         listOf("apollo", "pharmacy", "pharmeasy", "medplus", "1mg", "netmeds", "hospital", "clinic", "diagnostic", "practo",
             "chemist", "medical", "healthcare", "health labs", "pathlab", "dental", "derma") to ("Medical Expenses" to "Consultation"),
         listOf("makemytrip", "irctc", "indigo", "goibibo", "agoda", "airbnb", "cleartrip", "yatra", "oyo", "akasa", "air india",
             "vistara", "redbus", "confirmtkt", "confirm tkt", "flight") to ("Travel" to "Travel"),
-        listOf("cult", "gym", "cricket", "sports") to ("Cricket&Gym" to "Cult/gym"),
+        listOf("cult", "gym", "cricket", "sports") to ("Fitness & Sports" to "Gym"),
         listOf("salon", "parlour", "parlor", "urban company") to ("Parlor/Salon" to null),
         listOf("school", "fees", "tuition", "grayquest", "educational") to ("School Expenses" to "School Fees"),
         listOf("udemy", "coursera", "byju", "unacademy", "books") to ("Studies" to "Studies"),
         listOf("licindia", "lic of india", "licnew", "insurance", "insu", "godigit", "policy", "policybazaar") to ("Investments & Insurance" to "Life Insurance"),
         listOf("mutual fund", " sip ", "zerodha", "groww", "ppf", "bse clearing", "nse clearing", "indian clearing") to ("Investments & Insurance" to "MF & PPF"),
-        listOf("maintenance", "maintainance", "society", "mygate", "nobroker") to ("Maintenance" to "Maintain/Electricity"),
+        listOf("maintenance", "maintainance", "society", "mygate", "nobroker") to ("Maintenance" to "Maintain"),
         listOf("broadband", "act fibernet", "dth", "tata play", "bill") to ("Bills/Recharges" to "Bills"),
-        listOf("newspaper", "news paper") to ("Subscriptions" to "News Paper etc."),
+        listOf("newspaper", "news paper") to ("Subscriptions" to "Newspaper"),
         listOf("salary", "sal ") to ("Salary" to null),
         listOf("interest") to ("Interest" to null),
         listOf("refund", "cashback", "reversal") to ("Refund & Cashback" to null),
@@ -73,24 +73,33 @@ object CategoryGuesser {
             if (hit != null) return hit.categoryId to hit.subCategoryId
         }
         // Known businesses (named in the built-in directory), then generic keywords.
-        MerchantDirectory.find(merchant)?.let { vendor ->
-            val parent = categories.firstOrNull { it.parentId == null && it.name.equals(vendor.category, true) && it.type == type }
-            if (parent != null) {
-                val sub = vendor.sub?.let { s -> categories.firstOrNull { it.parentId == parent.id && it.name.equals(s, true) } }
-                return parent.id to sub?.id
-            }
-        }
+        MerchantDirectory.find(merchant)?.let { vendor -> place(vendor.category, vendor.sub, type, categories)?.let { return it.first to it.second } }
         val hay = (merchant + " " + body).lowercase()
-        for ((words, target) in keywords) {
-            if (words.any { hay.contains(it) }) {
-                val parent = categories.firstOrNull { it.parentId == null && it.name.equals(target.first, true) && it.type == type }
-                    ?: continue
-                val subs = categories.filter { it.parentId == parent.id }
-                val sub = if (target.second == null) subs.singleOrNull() else subs.firstOrNull { it.name.equals(target.second, true) }
-                return parent.id to sub?.id
-            }
+        for ((words, target) in keywords) if (words.any { hay.contains(it) }) place(target.first, target.second, type, categories)?.let { (parent, sub) ->
+            return parent to (sub ?: if (target.second == null) categories.filter { it.parentId == parent }.singleOrNull()?.id else null)
         }
         return null to null
+    }
+
+    private fun plain(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    /**
+     * Where a default category and sub-category are in the user's own list. They may have renamed them, so the category is also
+     * found by its icon, and a sub-category by part of its name ("Petrol" in "Car & Bike Petrol") or in another category.
+     */
+    private fun place(name: String, sub: String?, type: TxnType, categories: List<Category>): Pair<Long, Long?>? {
+        val tops = categories.filter { it.parentId == null && it.type == type }
+        val icon = Seed.categories.firstOrNull { it.name == name }?.icon
+        val parent = tops.firstOrNull { it.name.equals(name, true) } ?: tops.firstOrNull { it.icon == icon }
+        if (sub == null) return parent?.let { it.id to null }
+        val want = plain(sub)
+        parent?.let { p ->
+            val subs = categories.filter { it.parentId == p.id }
+            (subs.firstOrNull { plain(it.name) == want } ?: subs.firstOrNull { plain(it.name).contains(want) })?.let { return p.id to it.id }
+        }
+        val ids = tops.map { it.id }.toSet()
+        categories.filter { it.parentId in ids && plain(it.name) == want }.singleOrNull()?.let { return it.parentId!! to it.id }
+        return parent?.let { it.id to null }
     }
 }
 

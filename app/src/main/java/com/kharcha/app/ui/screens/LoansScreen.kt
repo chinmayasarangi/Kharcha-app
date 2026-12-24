@@ -260,7 +260,7 @@ fun LoanEditScreen(vm: MainViewModel, nav: NavHostController, id: Long) {
         loaded = true
     }
     LaunchedEffect(accounts) {
-        if (accountId == null && id == 0L) accountId = accounts.firstOrNull { it.name == com.kharcha.app.data.Seed.DEFAULT_EXPENSE_ACCOUNT }?.id ?: accounts.firstOrNull()?.id
+        if (accountId == null && id == 0L) accountId = com.kharcha.app.data.MainAccounts.spending(accounts)?.id
     }
     val p = parseAmount(principal); val r = rate.toDoubleOrNull(); val m = months.toIntOrNull()
     val calculated = if (p != null && r != null && m != null) LoanMath.emi(p, r, m) else 0.0

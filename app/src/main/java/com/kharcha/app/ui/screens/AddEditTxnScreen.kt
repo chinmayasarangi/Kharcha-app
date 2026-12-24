@@ -63,7 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.kharcha.app.data.PendingStatus
-import com.kharcha.app.data.Seed
+import com.kharcha.app.data.MainAccounts
 import com.kharcha.app.data.Txn
 import com.kharcha.app.data.TxnType
 import com.kharcha.app.ui.MainViewModel
@@ -222,8 +222,8 @@ fun AddEditTxnScreen(
     // Default account once accounts are loaded.
     LaunchedEffect(balances, type) {
         if (accountId == null && balances.isNotEmpty()) {
-            val name = if (type == TxnType.INCOME) Seed.DEFAULT_INCOME_ACCOUNT else Seed.DEFAULT_EXPENSE_ACCOUNT
-            accountId = (balances.firstOrNull { it.account.name == name } ?: balances.first()).account.id
+            val all = balances.map { it.account }
+            accountId = (if (type == TxnType.INCOME) MainAccounts.income(all) else MainAccounts.spending(all))?.id ?: all.first().id
         }
     }
 

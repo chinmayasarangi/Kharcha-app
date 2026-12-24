@@ -30,7 +30,7 @@ class AccountScanTest {
             Account(id = 1, uid = "h", name = "HDFC", type = AccountType.BANK),
             Account(id = 2, uid = "x", name = "Axis", type = AccountType.BANK),
             Account(id = 3, uid = "hc", name = "HDFC Card", type = AccountType.CREDIT_CARD),
-            Account(id = 4, uid = "pot", name = "HDFC - Study", parentUid = "h"),
+            Account(id = 4, uid = "pot", name = "HDFC - Holiday", parentUid = "h"),
         )
         val s = AccountScan.suggest(f, accs)
         assertEquals("h", s["HDFC|ACCOUNT|1111"]); assertEquals("hc", s["HDFC|CARD|2222"])

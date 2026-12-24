@@ -34,7 +34,7 @@ class CardPaymentTest {
     @Before fun setUp() = runBlocking {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java).allowMainThreadQueries().build()
         repo = Repository(db)
-        bank = repo.saveAccount(Account(name = "HDFC - Salary", type = AccountType.BANK, last4 = "1234"))
+        bank = repo.saveAccount(Account(name = "HDFC - Main", type = AccountType.BANK, last4 = "1234"))
         card = repo.saveAccount(Account(name = "HDFC Card", type = AccountType.CREDIT_CARD, last4 = "5678"))
     }
 
@@ -120,7 +120,7 @@ class CardPaymentTest {
     }
 
     @Test fun cardSideAddedFirstGetsTheRealBankWhenItsSmsArrives() = runBlocking {
-        val guess = repo.saveAccount(Account(name = "Axis - Exp", type = AccountType.BANK))
+        val guess = repo.saveAccount(Account(name = "Alpha - Spending", type = AccountType.BANK))
         val first = repo.addCardPayment(sms("card", null, card, t0 + 3600_000))
         assertTrue(repo.acceptPending(db.pending().get(first.pendingId)!!, guess))
         assertEquals(guess, db.txns().all().single().accountId)

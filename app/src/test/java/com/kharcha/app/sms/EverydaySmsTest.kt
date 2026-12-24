@@ -10,7 +10,7 @@ import org.junit.Test
 /** Made-up examples of common SMS patterns: CRED payment ids, NEFT to a card's number, everyday merchant names. */
 class EverydaySmsTest {
     private val accounts = listOf(
-        Account(id = 1, name = "HSBC - Emergency", type = AccountType.BANK, last4 = "1111"),
+        Account(id = 1, name = "HSBC - Reserve", type = AccountType.BANK, last4 = "1111"),
         Account(id = 2, name = "StanChart card", type = AccountType.CREDIT_CARD, last4 = "2222"),
         Account(id = 3, name = "HDFC card", type = AccountType.CREDIT_CARD, last4 = "3333"),
     )

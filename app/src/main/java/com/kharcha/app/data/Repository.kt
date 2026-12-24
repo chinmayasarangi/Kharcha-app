@@ -827,11 +827,7 @@ class Repository(
      * waiting for review and this returns false.
      */
     /** The account an SMS is booked to when it doesn't say which: the default spending account, else the first bank. */
-    suspend fun defaultAccountId(): Long? {
-        val accounts = db.accounts().all().filter { !it.archived }
-        return (accounts.firstOrNull { it.name == Seed.DEFAULT_EXPENSE_ACCOUNT }
-            ?: accounts.firstOrNull { it.type == AccountType.BANK } ?: accounts.firstOrNull())?.id
-    }
+    suspend fun defaultAccountId(): Long? = MainAccounts.spending(db.accounts().all())?.id
 
     /**
      * Adds everything still waiting in Detected. A card bill payment whose card isn't known stays, since it can't be

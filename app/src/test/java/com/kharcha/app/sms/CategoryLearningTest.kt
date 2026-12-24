@@ -9,7 +9,7 @@ import org.junit.Test
 
 class CategoryLearningTest {
     private val cats = listOf(
-        Category(id = 1, name = "Grocery/Food"), Category(id = 2, name = "Wants & Sinking Fund"),
+        Category(id = 1, name = "Grocery/Food"), Category(id = 2, name = "Shopping & Leisure"),
         Category(id = 3, name = "Shopping", parentId = 2),
     )
     private fun guess(m: String, rules: List<MerchantRule>) = CategoryGuesser.guess(m, "", TxnType.EXPENSE, cats, rules)
