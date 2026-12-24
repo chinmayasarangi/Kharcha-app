@@ -27,7 +27,6 @@ class MainActivity : FragmentActivity() {
 
     private var locked by mutableStateOf(false)
     private var pendingRoute by mutableStateOf<String?>(null)
-    private var lastForegroundSync = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Taken once; the navigation library would otherwise act on whatever address another app put in the intent.
@@ -74,6 +73,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        (application as KharchaApp).closed()
         if (!isChangingConfigurations) (application as KharchaApp).leftAt = SystemClock.elapsedRealtime()
     }
 
@@ -81,11 +81,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         val app = application as KharchaApp
         app.alertPrefs.refresh()
-        // Pick up changes made on the other phone whenever the app is opened.
-        if (SystemClock.elapsedRealtime() - lastForegroundSync > 120_000) {
-            lastForegroundSync = SystemClock.elapsedRealtime()
-            com.kharcha.app.sync.SyncManager.syncNowInBackground(app)
-        }
+        app.opened()
         // Re-lock after one minute in the background (short trips to file pickers don't re-lock).
         if (app.prefs.current.appLock && app.leftAt > 0 && SystemClock.elapsedRealtime() - app.leftAt > 60_000) {
             app.unlocked = false

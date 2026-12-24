@@ -19,6 +19,7 @@ class BillWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     override suspend fun doWork(): Result {
         val app = applicationContext as KharchaApp
+        app.alertPrefs.refresh()
         // A failed run (e.g. the database busy during an update) is retried later instead of being lost.
         return runCatching { runChecks(app) }.fold({ Result.success() }, { Result.retry() })
     }
@@ -26,9 +27,10 @@ class BillWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
     companion object {
         private const val NAME = "bill-check"
 
-        fun schedule(context: Context) {
+        /** [renew]: replace the schedule an older app version made. Otherwise the existing one is left alone. */
+        fun schedule(context: Context, renew: Boolean) {
             val req = PeriodicWorkRequestBuilder<BillWorker>(24, TimeUnit.HOURS, 4, TimeUnit.HOURS).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, if (renew) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, req)
         }
 
         /** App start and the daily job can overlap; one run at a time, so a scheduled payment is recorded once. */

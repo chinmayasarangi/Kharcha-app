@@ -63,6 +63,10 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+            <!-- Not "ongoing" (music, downloads, calls): the app ignores those, so Android needn't wake it for them. -->
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting|silent" />
         </service>
     </application>
 </manifest>

@@ -207,6 +207,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.3.1 | Start fresh, and one page to enter every balance |
 | 1.3.2 | Debit cards belong to a bank account; their payments go there |
 | 1.3.3 | No "may run short" warning for an account whose balance hasn't been entered |
+| 1.3.4 | Less background work, for the battery |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 
@@ -243,6 +244,12 @@ Everything here is worked out on the phone from what is already recorded (`money
   For refunds, switch on **Waiting for a refund** on the expense.
 - **Salary split** uses your saved plan, else your scheduled transfers, else what you moved last month. You make the transfers in your bank's app.
 - Notifications are under **More -> Money alerts**. Dismissals, plans and choices stay on the phone, encrypted, and are part of a backup.
+
+## Battery (1.3.4)
+
+- Android doesn't wake the app for ongoing notifications (music, downloads, calls); it ignored them anyway. Needs Android 12 or later.
+- Payments recorded while the app is closed are synced together after 15 minutes. Edits made in the app still sync after 30 seconds, and opening it syncs at once.
+- When Android starts the app unseen, it doesn't sync, reschedule its jobs or reconnect a notification reader that is already running.
 
 ## Start fresh (1.3.1)
 

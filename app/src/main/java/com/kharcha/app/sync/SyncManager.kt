@@ -10,6 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.kharcha.app.KharchaApp
 import com.kharcha.app.net.AuthExpiredException
 import com.kharcha.app.work.Notifier
@@ -213,32 +214,59 @@ object SyncManager {
     /** Background polling can wait for a charge; edits and app opens still sync straight away. */
     private val polite = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build()
 
-    /** Sync soon after a local edit. Edits made within the delay collapse into a single sync. */
+    /** A grouped background sync is queued and hasn't started, so it will carry any further changes too. */
+    @Volatile internal var laterQueued = false
+
+    /**
+     * Sync soon after a local edit. Edits made within the delay collapse into a single sync. Payments recorded while the app is
+     * closed (SMS, notifications) wait longer and go together: each sync wakes the network, and nobody is watching.
+     */
     fun requestSoon(app: KharchaApp) {
         if (!app.syncState.ui.value.enabled) return
+        if (!app.onScreen) return requestLater(app)
         val req = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(online).setInitialDelay(30, TimeUnit.SECONDS).build()
         WorkManager.getInstance(app).enqueueUniqueWork("sync-soon", ExistingWorkPolicy.REPLACE, req)
     }
 
+    @Synchronized
+    private fun requestLater(app: KharchaApp) {
+        if (laterQueued) return
+        laterQueued = true
+        val req = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(online).setInitialDelay(LATER_MINUTES, TimeUnit.MINUTES)
+            .setInputData(workDataOf(LATER to true)).build()
+        // Added after one that is running right now, which may have missed this change.
+        WorkManager.getInstance(app).enqueueUniqueWork("sync-later", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    const val LATER_MINUTES = 15L
+    internal const val LATER = "later"
+
     fun syncNowInBackground(app: KharchaApp) {
         if (!app.syncState.ui.value.enabled) return
         val req = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(online).build()
-        WorkManager.getInstance(app).enqueueUniqueWork("sync-now", ExistingWorkPolicy.REPLACE, req)
+        val wm = WorkManager.getInstance(app)
+        wm.enqueueUniqueWork("sync-now", ExistingWorkPolicy.REPLACE, req)
+        // This one carries what the grouped sync was waiting to send.
+        wm.cancelUniqueWork("sync-later")
+        laterQueued = false
     }
 
-    fun schedulePeriodic(app: KharchaApp) {
+    fun schedulePeriodic(app: KharchaApp, renew: Boolean = true) {
         val req = PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS, 1, TimeUnit.HOURS).setConstraints(polite).build()
-        WorkManager.getInstance(app).enqueueUniquePeriodicWork("sync-periodic", ExistingPeriodicWorkPolicy.UPDATE, req)
+        WorkManager.getInstance(app).enqueueUniquePeriodicWork("sync-periodic", if (renew) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP, req)
     }
 
     fun cancelAll(app: KharchaApp) {
         val wm = WorkManager.getInstance(app)
-        wm.cancelUniqueWork("sync-soon"); wm.cancelUniqueWork("sync-now"); wm.cancelUniqueWork("sync-periodic")
+        wm.cancelUniqueWork("sync-soon"); wm.cancelUniqueWork("sync-now"); wm.cancelUniqueWork("sync-periodic"); wm.cancelUniqueWork("sync-later")
+        laterQueued = false
     }
 }
 
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
+        // Changes from here on need a sync of their own.
+        if (inputData.getBoolean(SyncManager.LATER, false)) SyncManager.laterQueued = false
         SyncManager.sync(applicationContext as KharchaApp)
         return Result.success()
     }

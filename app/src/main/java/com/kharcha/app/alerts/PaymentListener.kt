@@ -1,6 +1,7 @@
 package com.kharcha.app.alerts
 
 import android.app.Notification
+import android.os.Build
 import android.os.Process
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -18,7 +19,19 @@ class PaymentListener : NotificationListenerService() {
 
     /** Catches up on what arrived while the reader was not running and is still showing. */
     override fun onListenerConnected() {
+        connected = true
+        // For phones that gave access before the manifest asked for this. Android acts on it once, and never over the user's own choice.
+        if (Build.VERSION.SDK_INT >= 31) runCatching {
+            migrateNotificationFilter(FLAG_FILTER_TYPE_CONVERSATIONS or FLAG_FILTER_TYPE_ALERTING or FLAG_FILTER_TYPE_SILENT, null)
+        }.onFailure { SafeLog.w("Notification filter not set", it) }
         runCatching { activeNotifications?.forEach { handle(it, notify = false) } }.onFailure { SafeLog.w("Notifications not read", it) }
+    }
+
+    override fun onListenerDisconnected() { connected = false }
+
+    override fun onDestroy() {
+        connected = false
+        super.onDestroy()
     }
 
     private fun handle(sbn: StatusBarNotification, notify: Boolean) {
@@ -38,6 +51,10 @@ class PaymentListener : NotificationListenerService() {
     }
 
     companion object {
+        /** Whether Android has the reader running in this process. */
+        @Volatile var connected = false
+            private set
+
         private const val DAY = 24 * 3600 * 1000L
 
         /** Title and the fullest version of the text. */

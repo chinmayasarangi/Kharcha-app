@@ -31,15 +31,16 @@ class AlertPrefs(private val context: Context) {
     ))
     val ui: StateFlow<AlertUi> = _ui.asStateFlow()
 
-    init { refresh() }
+    init { refresh(reconnect = false) }
 
-    /** Looks up the permission again; called whenever the app comes to the front. */
-    fun refresh() {
+    /** Looks up the permission again; called whenever the app comes to the front, and daily. */
+    fun refresh(reconnect: Boolean = true) {
         val granted = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
         if (granted) {
             sp.edit().putBoolean("wasGranted", true).apply()
-            // Android can leave the reader disconnected after an app update or a kill; asking again is harmless.
-            runCatching { NotificationListenerService.requestRebind(ComponentName(context, PaymentListener::class.java)) }
+            // Android can leave the reader disconnected after an app update or a kill; but reconnecting re-reads
+            // every notification on show, so only ask when it is needed.
+            if (reconnect && !PaymentListener.connected) runCatching { NotificationListenerService.requestRebind(ComponentName(context, PaymentListener::class.java)) }
         }
         set(_ui.value.copy(granted = granted, lost = !granted && sp.getBoolean("wasGranted", false)))
     }

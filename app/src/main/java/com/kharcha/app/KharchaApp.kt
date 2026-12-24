@@ -52,6 +52,25 @@ class KharchaApp : Application() {
     var unlocked = false
     var leftAt = 0L
 
+    /** The app is open in front of the user. Work nobody is waiting for is put off and grouped while it isn't. */
+    @Volatile var onScreen = false
+        private set
+    /** This phone's own data is tagged, so the partner never sees blank owners. Nothing syncs by itself before that. */
+    @Volatile private var readyToSync = false
+    private var openSyncAt = 0L
+
+    /** Picks up the other phone's changes when the app is opened, at most every two minutes. */
+    fun opened() { onScreen = true; syncOnOpen() }
+    fun closed() { onScreen = false }
+
+    @Synchronized
+    private fun syncOnOpen() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!onScreen || !readyToSync || (openSyncAt > 0 && now - openSyncAt < 120_000)) return
+        openSyncAt = now
+        SyncManager.syncNowInBackground(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
@@ -66,6 +85,10 @@ class KharchaApp : Application() {
         repo = Repository(db, myPersonId = { prefs.personId }, notes = com.kharcha.app.data.SavedDuplicateNotes(this)) { SyncManager.requestSoon(this) }
         com.kharcha.app.sms.MerchantDirectory.local = defaults.vendors
         Notifier.createChannels(this)
+        // The daily and six-hourly jobs outlive the app's process; only an update can change them.
+        val app = getSharedPreferences("app", MODE_PRIVATE)
+        val version = packageManager.getPackageInfo(packageName, 0).let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) }
+        val updated = app.getLong("jobsFrom", 0) != version
         appScope.launch {
             Seed.seedIfEmpty(db, defaults)
             repo.ensureSelf()
@@ -76,17 +99,20 @@ class KharchaApp : Application() {
             BillWorker.runChecks(this@KharchaApp, remind = false)
             // Auto-add just became the default: add what was left waiting for review under the old behaviour.
             if (prefs.autoAddJustEnabled) repo.addAllWaiting()
-            // Only start syncing once this phone's own data is tagged, so the partner never sees blank owners.
-            if (syncState.ui.value.enabled) {
-                SyncManager.schedulePeriodic(this@KharchaApp)
-                SyncManager.syncNowInBackground(this@KharchaApp)
-            }
+            if (syncState.ui.value.enabled) SyncManager.schedulePeriodic(this@KharchaApp, renew = updated)
+            if (updated) app.edit().putLong("jobsFrom", version).apply()
+        }.invokeOnCompletion {
+            // Android also starts the app unseen, for an SMS or a job. Then the periodic sync is enough.
+            readyToSync = true
+            syncOnOpen()
         }
-        BillWorker.schedule(this)
+        BillWorker.schedule(this, renew = updated)
         // Budget alerts follow every change to this cycle's transactions: SMS, hand-entered or synced from the partner.
         appScope.launch {
             prefs.settings.map { it.monthStartDay }.distinctUntilChanged()
                 .flatMapLatest { day -> repo.txnsIn(com.kharcha.app.util.Period.current(day)) }
+                // The database reports every write to the table, also ones that change nothing here.
+                .distinctUntilChanged()
                 .debounce(2_000)
                 .collect {
                     runCatching { BudgetAlerts.check(this@KharchaApp) }
