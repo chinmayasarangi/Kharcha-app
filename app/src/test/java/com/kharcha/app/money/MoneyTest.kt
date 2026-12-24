@@ -132,6 +132,24 @@ class ForecastTest {
         val o = Forecast.outlook(books(t, accounts = listOf(a, bankB)), emptyList())
         assertFalse(o.shortfalls.single().certain); assertEquals(900.0, o.everyday, 1.0)
     }
+    @Test fun anAccountWithNoBalanceEnteredIsNotCalledShort() {
+        val empty = bankA.copy(openingBalance = 0.0)
+        val fees = listOf(bill("Fees", 5_000.0, today.plusDays(5)))
+        fun look(vararg a: Account, t: List<Txn> = emptyList(), bills: List<Bill> = fees) = Forecast.outlook(books(t, bills, accounts = a.toList()), emptyList())
+        val o = look(empty, bankB)
+        assertTrue(o.shortfalls.isEmpty()); assertEquals("Bank A", o.notEntered.single().name)
+        assertTrue("nothing due, nothing to ask", look(empty, bankB, bills = emptyList()).notEntered.isEmpty())
+        // Known again as soon as it, or a pot in it, has a balance or a transaction.
+        assertEquals(4_000.0, look(empty.copy(openingBalance = 1_000.0), bankB).shortfalls.single().short, 0.01)
+        assertTrue(look(empty, pot.copy(openingBalance = 9_000.0), bankB).let { it.notEntered.isEmpty() && it.shortfalls.isEmpty() })
+        assertEquals(1, look(empty, bankB, t = listOf(move(today, 1_000.0, 2, 1))).shortfalls.size)
+        // What it sends to another account is not new money.
+        val sends = look(empty, bankB, bills = listOf(bill("Save", 2_000.0, today.plusDays(3), to = 2, type = TxnType.TRANSFER)))
+        assertEquals("Bank A", sends.notEntered.single().name); assertTrue(sends.total.all { it == 50_000.0 })
+        assertTrue(books(accounts = listOf(empty)).nothingEntered); assertFalse(books(accounts = listOf(empty, bankB)).nothingEntered)
+        // Every account left out: still no crash.
+        assertTrue(look(empty).total.all { it == 0.0 })
+    }
     @Test fun anImpossibleBalanceIsLeftOut() {
         val o = Forecast.outlook(books(accounts = listOf(bankA.copy(openingBalance = -500.0), bankB)), emptyList())
         assertEquals("Bank A", o.unknown.single().name); assertTrue(o.shortfalls.isEmpty()); assertEquals(50_000.0, o.total.first(), 0.0)

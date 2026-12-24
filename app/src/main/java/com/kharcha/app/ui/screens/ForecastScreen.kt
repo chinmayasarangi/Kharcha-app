@@ -109,7 +109,14 @@ fun ForecastScreen(vm: MainViewModel, nav: NavHostController) {
                     TextButton(onClick = { nav.navigate(Routes.account(m.outlook.unknown.first().id)) }) { Text("Open ${m.outlook.unknown.first().name}") }
                 }
             }
-            item {
+            if (m.outlook.notEntered.isNotEmpty()) item {
+                SectionCard {
+                    Text("No balance yet: ${m.outlook.notEntered.joinToString { it.name }}", style = MaterialTheme.typography.titleSmall)
+                    Text("Payments are due from here, but no balance has been entered. It joins the forecast once you enter one.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { nav.navigate("balances") }) { Text("Enter balances") }
+                }
+            }
+            if (m.outlook.low.isNotEmpty()) item {
                 SectionCard {
                     Text("Lowest point", style = MaterialTheme.typography.titleSmall)
                     m.outlook.low.forEach { (a, p) -> Line("${a.name} · ${Fmt.date(p.first)}", Fmt.money(Math.rint(p.second)), p.second < 0) }
@@ -131,7 +138,10 @@ private fun SafeSum(m: Money) = SectionCard {
     val out = s.upcoming.filter { it.from in s.counted }
     val inn = s.upcoming.filter { it.from !in s.counted }
     val end = if (s.untilSalary) "salary day, ${Fmt.date(s.until)}" else Fmt.date(s.until)
-    if (s.wrong.isNotEmpty()) {
+    if (m.books.nothingEntered) {
+        Text("Enter your balances first", style = MaterialTheme.typography.headlineSmall)
+        Text("No account has a balance yet, so what is safe to spend can't be worked out. Go to More, then Enter balances.", style = MaterialTheme.typography.bodyMedium)
+    } else if (s.wrong.isNotEmpty()) {
         Text("Check your balances first", style = MaterialTheme.typography.headlineSmall)
         Text("${s.wrong.joinToString { it.name }} ${if (s.wrong.size == 1) "is" else "are"} below zero in Kharcha, so what is safe to spend can't be worked out. Correct the opening balance under Accounts, or leave the account out below.", style = MaterialTheme.typography.bodyMedium)
     } else if (s.total > 0) {

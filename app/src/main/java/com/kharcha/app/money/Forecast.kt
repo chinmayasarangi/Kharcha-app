@@ -36,6 +36,8 @@ class Books(
         }
         m
     }
+    /** No balance entered and nothing recorded anywhere, as on a new phone or after starting fresh. */
+    val nothingEntered: Boolean get() = txns.isEmpty() && accounts.all { it.openingBalance == 0.0 }
     fun isCard(id: Long?) = id != null && byId[id]?.type == AccountType.CREDIT_CARD
     /** The real bank account an account's money sits in. */
     fun root(id: Long): Long = byId[id]?.let { Reconcile.root(it, accounts).id } ?: id
@@ -85,6 +87,8 @@ class Outlook(
     val shortfalls: List<Shortfall>, val planned: List<Planned>, val everyday: Double,
     /** Below zero already: the app doesn't know their real balance, so nothing can be predicted. */
     val unknown: List<Account>,
+    /** Something is due from them, but they have no balance and no transactions yet: not entered, rather than empty. */
+    val notEntered: List<Account>,
 )
 
 object Forecast {
@@ -198,7 +202,11 @@ object Forecast {
         val roots = b.live.filter { b.root(it.id) == it.id && it.includeInTotal && (it.type == AccountType.BANK || it.type == AccountType.CASH) }
         val start = roots.associate { it.id to whole(b, it.id) }
         val unknown = belowZero(b).filter { it in roots }
-        val known = roots - unknown.toSet()
+        val touched = b.txns.flatMapTo(HashSet()) { t -> listOfNotNull(t.accountId, t.toAccountId).map(b::root) }
+        val notEntered = roots.filter { r ->
+            r.id !in touched && b.accounts.none { b.root(it.id) == r.id && it.openingBalance != 0.0 } && planned.any { p -> p.from != null && b.root(p.from) == r.id }
+        }
+        val known = roots - unknown.toSet() - notEntered.toSet()
         val daily = everyday(b, regulars)
         val days = (0 until horizon).map { b.today.plusDays(it.toLong()) }
         val byDay = planned.groupBy { it.day }
@@ -225,10 +233,16 @@ object Forecast {
             val helper = known.filter { it.id != a.id && it.type == AccountType.BANK }.map { it to likely.getValue(it.id).min() }.filter { it.second >= short }.maxByOrNull { it.second }?.first
             Shortfall(days[i], a, short, byDay[days[i]].orEmpty().filter { p -> p.from != null && b.root(p.from) == a.id }.maxByOrNull { it.amount }, sure >= 0, helper)
         }.sortedBy { it.day }
+        // A transfer out of an account that is left out only moves money: it must not look like new money in the total.
+        val ids = known.map { it.id }.toSet()
+        val left = roots.map { it.id }.toSet() - ids
+        fun moved(d: LocalDate) = byDay[d].orEmpty().filter { p -> p.from != null && p.to != null && b.root(p.from) in left && b.root(p.to) in ids }.sumOf { it.amount }
+        var fromLeft = 0.0
+        val total = days.indices.map { i -> fromLeft += moved(days[i]); likely.values.sumOf { it[i] } - fromLeft }
         return Outlook(
-            days, days.indices.map { i -> likely.values.sumOf { it[i] } },
+            days, total,
             known.map { a -> val s = likely.getValue(a.id); val i = s.indices.minBy { s[it] }; a to (days[i] to s[i]) },
-            shortfalls, planned, known.sumOf { daily[it.id] ?: 0.0 }, unknown,
+            shortfalls, planned, known.sumOf { daily[it.id] ?: 0.0 }, unknown, notEntered,
         )
     }
 }

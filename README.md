@@ -206,6 +206,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.3 | Safe to spend, forecast, regular payments, unusual payments, salary split. Encrypted database and backups |
 | 1.3.1 | Start fresh, and one page to enter every balance |
 | 1.3.2 | Debit cards belong to a bank account; their payments go there |
+| 1.3.3 | No "may run short" warning for an account whose balance hasn't been entered |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 
@@ -236,7 +237,7 @@ Everything here is worked out on the phone from what is already recorded (`money
   point on the way, so money due in later doesn't cover something due sooner, and an expected salary is never counted. Pots are left out except the everyday ones; choose the accounts under **Change**.
   Salary day is a month after the last income in the *Salary* category; without one, the end of the budget month.
 - **Forecast**: 35 days per real bank account (with its pots), including usual everyday spending from the last 60 days. A notification comes only if planned payments alone cause a
-  shortfall within 7 days. It is an estimate, and only as right as your balances: an account below zero is left out until you correct it.
+  shortfall within 7 days. It is an estimate, and only as right as your balances: an account below zero is left out until you correct it, and so is one with nothing entered yet.
 - **Regular payments** need about three evenly spaced charges (weekly: four; half-yearly and yearly: two). The app can't see whether you use something, so after six months it asks.
 - **Worth checking**: the same amount at the same place within an hour; more than three times your usual top payment in a category; a first payment to a person (Rs 500+) or shop (Rs 2,000+).
   For refunds, switch on **Waiting for a refund** on the expense.
