@@ -36,6 +36,14 @@ The app follows iPhone design: Apple system colours, large titles that shrink as
 - **Refunds** take the money off the purchase's category (and your budget) instead of counting as income. They come from SMS automatically, or switch on "Refund" when adding an expense. Cashback still counts as income.
 - **Cards that share one bill** (an add-on card, or cards on a shared limit): edit the add-on card and choose the main card under "Shares one bill & limit with". They then show as one bill with one limit, and each card's share is listed under it. SMS from either card are matched by their last 4 digits.
 
+## Accounts from SMS (1.5.0)
+
+- Turn on SMS tracking (or tap "Find my accounts" on Home) and the app reads the last year of bank SMS on the phone and adds the accounts and cards it finds, named by bank and last 4 digits. Nothing is preset.
+- A number is added only when its own bank reported spending on it at least twice, the last time within 6 months. Numbers that only received money are left out, since they are often someone else's.
+- A new account or card is added when its second payment SMS arrives; the first payment moves to it.
+- An account you already made for that bank, with no number yet, gets the number instead of a second account. If several fit, the app asks. An account you delete is not added again.
+- Balances are not in every SMS, so you enter those yourself.
+
 ## Reimbursements
 
 When money comes back for something you paid (an office claim, a friend's share of dinner), record it against that expense instead of as income:
@@ -209,6 +217,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.3.3 | No "may run short" warning for an account whose balance hasn't been entered |
 | 1.3.4 | Less background work, for the battery |
 | 1.4.0 | The same neutral start for every user; nothing of the builder's own is in the app |
+| 1.5.0 | Bank accounts, credit cards and debit cards are added from the user's own bank SMS |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 

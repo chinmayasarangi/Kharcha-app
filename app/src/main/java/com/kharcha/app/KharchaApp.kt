@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import com.kharcha.app.work.Notifier
@@ -93,6 +94,8 @@ class KharchaApp : Application() {
             val done = getSharedPreferences("migrations", MODE_PRIVATE)
             if (!done.getBoolean("pots_v1", false)) { repo.groupByBank(); done.edit().putBoolean("pots_v1", true).apply() }
             if (!done.getBoolean("sms_link_v2", false)) { repo.relinkSms(); done.edit().putBoolean("sms_link_v2", true).apply() }
+            // Turned on before this version, which finds accounts by itself.
+            if (updated && prefs.current.smsTracking) runCatching { com.kharcha.app.sms.AccountFinder.run(this@KharchaApp, tell = false) }
             BillWorker.runChecks(this@KharchaApp, remind = false)
             // Auto-add just became the default: add what was left waiting for review under the old behaviour.
             if (prefs.autoAddJustEnabled) repo.addAllWaiting()
@@ -102,6 +105,11 @@ class KharchaApp : Application() {
             // Android also starts the app unseen, for an SMS or a job. Then the periodic sync is enough.
             readyToSync = true
             syncOnOpen()
+        }
+        // Wherever SMS tracking is turned on, the user's accounts and cards are added from their SMS.
+        appScope.launch {
+            prefs.settings.map { it.smsTracking }.distinctUntilChanged().drop(1)
+                .collect { on -> if (on) runCatching { com.kharcha.app.sms.AccountFinder.run(this@KharchaApp, tell = true) }.onFailure { com.kharcha.app.util.SafeLog.w("Accounts not added", it) } }
         }
         BillWorker.schedule(this, renew = updated)
         // Budget alerts follow every change to this cycle's transactions: SMS, hand-entered or synced from the partner.

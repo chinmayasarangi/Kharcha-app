@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,8 +63,9 @@ fun MapAccountsScreen(vm: MainViewModel, nav: NavHostController) {
     val picks = remember { mutableStateMapOf<String, String>() }
 
     fun show(list: List<AccountScan.Found>) {
-        val todo = AccountScan.unmapped(list, accounts)
-        picks.clear(); picks.putAll(AccountScan.suggest(todo, accounts))
+        val now = vm.accounts.value
+        val todo = AccountScan.unmapped(list, now)
+        picks.clear(); picks.putAll(AccountScan.suggest(todo, now))
         found = todo
         scope.launch { snackbar.showSnackbar(if (todo.isEmpty()) "No new account numbers found" else "${todo.size} number(s) found") }
     }
@@ -79,7 +81,7 @@ fun MapAccountsScreen(vm: MainViewModel, nav: NavHostController) {
                         Uri.parse("content://sms/inbox"), arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
                         "${Telephony.Sms.DATE} >= ?", arrayOf(since.toString()), null,
                     )?.use { c -> while (c.moveToNext()) msgs += AccountScan.Msg(c.getString(0) ?: "", c.getString(1) ?: "", c.getLong(2)) }
-                    AccountScan.scan(msgs)
+                    AccountScan.toMatch(msgs)
                 }.getOrNull()
             }
             scanning = false
@@ -87,6 +89,9 @@ fun MapAccountsScreen(vm: MainViewModel, nav: NavHostController) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) scanInbox()
+    }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) scanInbox() else scope.launch { snackbar.showSnackbar("SMS permission is needed to read your bank messages") }
     }
@@ -98,7 +103,7 @@ fun MapAccountsScreen(vm: MainViewModel, nav: NavHostController) {
                 runCatching {
                     val text = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
                     val since = System.currentTimeMillis() - SCAN_DAYS * 24L * 3600 * 1000
-                    AccountScan.scan(AccountScan.parseBackup(text, since))
+                    AccountScan.toMatch(AccountScan.parseBackup(text, since))
                 }.getOrNull()
             }
             scanning = false

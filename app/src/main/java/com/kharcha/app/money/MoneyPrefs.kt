@@ -22,12 +22,15 @@ data class MoneyState(
     val splitDone: String = "",
     /** Payments before this moment never cause a notification. 0 until the first check. */
     val alertsFrom: Long = 0,
+    /** Account and card numbers from SMS that were already added once (bank, kind, last 4 digits). */
+    val accountsSeen: Set<String> = emptySet(),
 ) {
     fun json(): JSONObject = JSONObject()
         .put("counted", counted?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
         .put("regulars", JSONObject().apply { regulars.forEach { (k, n) -> put(k, JSONObject().put("choice", n.choice.name).put("day", n.day)) } })
         .put("dismissed", JSONArray(dismissed.toList())).put("notified", JSONArray(notified.toList()))
         .put("plan", JSONObject().apply { plan.forEach { (k, v) -> put(k, v) } }).put("splitDone", splitDone).put("alertsFrom", alertsFrom)
+        .put("accountsSeen", JSONArray(accountsSeen.toList()))
 
     companion object {
         private fun JSONArray?.set(): Set<String> = this?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
@@ -38,6 +41,7 @@ data class MoneyState(
             dismissed = o.optJSONArray("dismissed").set(), notified = o.optJSONArray("notified").set(),
             plan = o.optJSONObject("plan")?.let { p -> p.keys().asSequence().associateWith { p.getDouble(it) } } ?: emptyMap(),
             splitDone = o.optString("splitDone"), alertsFrom = o.optLong("alertsFrom"),
+            accountsSeen = o.optJSONArray("accountsSeen").set(),
         )
     }
 }

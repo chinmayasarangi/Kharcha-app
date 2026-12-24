@@ -2,6 +2,7 @@ package com.kharcha.app.sms
 
 import com.kharcha.app.data.Account
 import com.kharcha.app.data.AccountType
+import com.kharcha.app.data.Repository
 import org.json.JSONObject
 
 /**
@@ -15,7 +16,9 @@ object AccountScan {
 
     class Found(val bank: String, val kind: Kind, val last4: String, val count: Int, val last: Long, val debits: Int = 0,
         /** For a debit card: the account number an SMS named together with it. */
-        val account: String = "") {
+        val account: String = "",
+        /** Messages only the owner gets: money left this account, or was spent on or paid to this card, told by its own bank. */
+        val own: Int = 0) {
         val key get() = "$bank|$kind|$last4"
     }
 
@@ -32,14 +35,26 @@ object AccountScan {
         return if (!word.endsWith("card", ignoreCase = true)) Kind.ACCOUNT else if (SmsParser.isDebitCard(body)) Kind.DEBIT_CARD else Kind.CARD
     }
 
+    /** More banks, by how their SMS sender id is spelt. Only for senders: these are too short to look for in a message's text. */
+    private val moreSenders = mapOf(
+        "PNB" to "PNB", "CANBNK" to "Canara", "UNIONB" to "Union Bank", "FEDBNK" to "Federal", "RBLBNK" to "RBL", "RBLCRD" to "RBL", "BOIIND" to "BOI", "IDBI" to "IDBI",
+        "INDBNK" to "Indian Bank", "IOBCHN" to "IOB", "IOBBNK" to "IOB", "CENTBK" to "Central Bank", "UCOBNK" to "UCO", "KVBANK" to "KVB", "SIBSMS" to "South Indian Bank",
+        "KBLBNK" to "Karnataka Bank", "DBSBNK" to "DBS", "SCBANK" to "Standard Chartered", "BANDHN" to "Bandhan", "MAHABK" to "Bank of Maharashtra", "UJJIVN" to "Ujjivan", "EQUTAS" to "Equitas",
+    )
+
+    /** The bank an SMS sender id such as "AX-HDFCBK" belongs to. */
+    fun bankOf(sender: String): String? {
+        val s = sender.uppercase().substringAfter('-')
+        return (SmsProcessor.bankHints.entries + moreSenders.entries).firstOrNull { s.contains(it.key) }?.value
+    }
+
     /** The numbers seen in transaction SMS from banks, seen at least [minCount] times, most frequent first. A debit card is used less, so once is enough. */
     fun scan(messages: Iterable<Msg>, minCount: Int = 5): List<Found> {
-        class Acc(var n: Int = 0, var last: Long = 0, var debits: Int = 0, var account: String = "")
+        class Acc(var n: Int = 0, var last: Long = 0, var debits: Int = 0, var account: String = "", var own: Int = 0)
         val seen = HashMap<Triple<String, Kind, String>, Acc>()
         for (m in messages) {
             if (!SmsParser.isLikelyBankSender(m.sender)) continue
-            val s = m.sender.uppercase().substringAfter('-')
-            val bank = SmsProcessor.bankHints.entries.firstOrNull { s.contains(it.key) }?.value ?: continue
+            val bank = bankOf(m.sender) ?: continue
             val p = SmsParser.parse(m.body) ?: continue
             val link = linkRx.find(m.body.replace('\n', ' '))
             val numbers = buildList {
@@ -57,12 +72,22 @@ object AccountScan {
                 a.n++; a.last = maxOf(a.last, m.time)
                 // Only the user's own accounts and cards have money leaving them; other banks' numbers show up in credit alerts.
                 if (p.type == com.kharcha.app.data.TxnType.EXPENSE || p.kind == SmsKind.CARD_PAYMENT) a.debits++
+                val owns = when (p.kind) {
+                    SmsKind.NORMAL -> p.type == com.kharcha.app.data.TxnType.EXPENSE
+                    // A bank's "paid towards card 1234" can be about another bank's card, or someone else's.
+                    SmsKind.CARD_PAYMENT -> if (kind == Kind.CARD) !p.fromBank else p.fromBank
+                    SmsKind.REFUND -> false
+                }
+                if (owns) a.own++
             }
         }
         return seen.filter { it.value.n >= minCount || it.key.second == Kind.DEBIT_CARD }
-            .map { (k, v) -> Found(k.first, k.second, k.third, v.n, v.last, v.debits, v.account) }
+            .map { (k, v) -> Found(k.first, k.second, k.third, v.n, v.last, v.debits, v.account, v.own) }
             .sortedWith(compareBy<Found> { it.bank }.thenByDescending { it.count })
     }
+
+    /** What to show for matching by hand: numbers seen often, and the user's own even when rarely used. */
+    fun toMatch(messages: Iterable<Msg>) = scan(messages, minCount = 1).filter { it.count >= 5 || it.own >= SURE || it.kind == Kind.DEBIT_CARD }
 
     /** Numbers an account already carries are done; the rest are what is left to map. */
     fun unmapped(found: List<Found>, accounts: List<Account>) = found.filter { f ->
@@ -74,11 +99,55 @@ object AccountScan {
 
     /** An account that could be [f]: of the right kind, named for the bank, with no number yet (and not a pot). A debit card can go with any of its bank's accounts. */
     fun candidates(f: Found, accounts: List<Account>) = if (f.kind == Kind.DEBIT_CARD) accounts.filter {
-        !it.archived && it.parentUid.isEmpty() && it.type == AccountType.BANK && it.name.uppercase().replace(" ", "").contains(f.bank)
+        !it.archived && it.parentUid.isEmpty() && it.type == AccountType.BANK && named(it, f.bank)
     } else accounts.filter {
         !it.archived && it.parentUid.isEmpty() && it.last4.isEmpty() &&
             (if (f.kind == Kind.CARD) it.type == AccountType.CREDIT_CARD else it.type != AccountType.CREDIT_CARD && it.type != AccountType.CASH) &&
-            it.name.uppercase().replace(" ", "").contains(f.bank)
+            named(it, f.bank)
+    }
+
+    private fun named(a: Account, bank: String) = a.name.uppercase().replace(" ", "").contains(bank.uppercase().replace(" ", ""))
+
+    /** Numbers that no account has, archived ones included, and that weren't dealt with before ([seen]). */
+    fun unknown(found: List<Found>, accounts: List<Account>, seen: Set<String>) =
+        unmapped(found, accounts.map { it.copy(archived = false) }).filter { it.own > 0 && it.key !in seen }
+
+    /** [keys] are the numbers [picks] settle; [unclear] numbers fit several of the user's accounts, so they have to choose. */
+    class Plan(val picks: List<Repository.AccountPick>, val keys: Set<String>, val unclear: Int)
+
+    /**
+     * Which accounts to add without asking: numbers the bank itself reported spending on, more than once and lately.
+     * An account the user already made for that bank, with no number yet, gets the number instead of a second account.
+     */
+    fun plan(found: List<Found>, accounts: List<Account>, seen: Set<String>, now: Long): Plan {
+        val sure = unknown(found, accounts, seen).filter { now - it.last < RECENT_MS && (it.own >= SURE || it.kind == Kind.DEBIT_CARD) }.sortedByDescending { it.own }
+        val picks = ArrayList<Repository.AccountPick>(); val keys = HashSet<String>(); val taken = HashSet<String>()
+        var unclear = 0
+        fun pick(f: Found, target: String) {
+            picks += Repository.AccountPick(f.bank, f.kind == Kind.CARD, f.last4, target, f.kind == Kind.DEBIT_CARD); keys += f.key
+        }
+        for (f in sure.filter { it.kind != Kind.DEBIT_CARD }.distinctBy { it.last4 }) {
+            val open = candidates(f, accounts).filter { it.uid !in taken }
+            when (open.size) {
+                0 -> pick(f, Repository.NEW)
+                1 -> { taken += open[0].uid; pick(f, open[0].uid) }
+                else -> unclear++
+            }
+        }
+        for (f in sure.filter { it.kind == Kind.DEBIT_CARD }) {
+            // Its account can be one that is only being added now, so that one is named by its number.
+            val old = candidates(f, accounts)
+            val new = picks.filter { !it.card && !it.debitCard && it.bank == f.bank && it.target == Repository.NEW }
+            val linked = old.firstOrNull { f.account.isNotEmpty() && it.last4.endsWith(f.account) }?.uid
+                ?: new.firstOrNull { it.last4 == f.account }?.let { Repository.NEW + it.last4 }
+            when {
+                linked != null -> pick(f, linked)
+                old.size + new.size == 1 -> pick(f, old.firstOrNull()?.uid ?: (Repository.NEW + new[0].last4))
+                old.isEmpty() && new.isEmpty() -> if (f.own >= SURE) pick(f, Repository.NEW)
+                else -> unclear++
+            }
+        }
+        return Plan(picks, keys, unclear)
     }
 
     /** A first guess for each number: the bank's accounts in list order, the most used number first. Each account is used once. */
@@ -101,6 +170,7 @@ object AccountScan {
     }
 
     private const val BUSY = 5
+    private const val SURE = 2
     private const val RECENT_MS = 180L * 24 * 3600 * 1000
 
     /** Messages from an SMS backup file ({"listSms":[{"adress","body","time","type"}]}); only received ones, newer than [since]. */

@@ -129,7 +129,7 @@ fun AccountsScreen(vm: MainViewModel, nav: NavHostController) {
                 val list = visible.filter { it.account.type == type }
                 if (list.isNotEmpty()) {
                     item(key = "h$type") {
-                        SectionTitle(type.label + "s") {
+                        SectionTitle(if (type == AccountType.CASH) type.label else type.label + "s") {
                             Text(Fmt.money(list.sumOf { it.balance }), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }

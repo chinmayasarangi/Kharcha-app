@@ -40,11 +40,14 @@ object Seed {
         SeedCat("Other Income", CategoryGroup.INCOME, 0.0, "income", 0xFF558B2F, emptyList(), TxnType.INCOME),
     )
 
+    /** Stands in until the user's own bank accounts are added or found in their SMS. */
+    const val STARTER = "Bank account"
+
     data class SeedAccount(val name: String, val type: AccountType, val color: Long)
 
     val accounts = listOf(
         SeedAccount("Cash", AccountType.CASH, 0xFF6D4C41),
-        SeedAccount("Bank account", AccountType.BANK, 0xFF1565C0),
+        SeedAccount(STARTER, AccountType.BANK, 0xFF1565C0),
     )
 
     /** A monthly bill to start from; the amounts are only placeholders. */

@@ -187,8 +187,9 @@ object SmsProcessor {
     suspend fun process(context: Context, sender: String, body: String, timestamp: Long, notify: Boolean): Boolean {
         if (!SmsParser.isLikelyBankSender(sender)) return false
         val parsed = SmsParser.parse(body) ?: return false
+        val app = context.applicationContext as KharchaApp
+        if (notify) runCatching { AccountFinder.onMessage(app, sender, body, timestamp) }.onFailure { com.kharcha.app.util.SafeLog.w("Account not added", it) }
         return lock.withLock {
-            val app = context.applicationContext as KharchaApp
             // From before the user started fresh: already part of the balances they entered.
             if (timestamp < app.prefs.freshStart || app.repo.seenSms(sender, body, timestamp)) false
             else record(context, sender, body, timestamp, notify, parsed, "${timestamp / 60000}|${parsed.amount}|${body.hashCode()}")
@@ -363,6 +364,8 @@ object SmsProcessor {
 
     /** Scan the SMS inbox for the last [days] days. Returns number of new transactions found. */
     suspend fun scanInbox(context: Context, days: Int): Int {
+        // The accounts first, so each payment lands on the right one.
+        runCatching { AccountFinder.run(context.applicationContext as KharchaApp, tell = false) }.onFailure { com.kharcha.app.util.SafeLog.w("Accounts not added", it) }
         val since = System.currentTimeMillis() - days * 24L * 3600 * 1000
         var found = 0
         val cursor = context.contentResolver.query(

@@ -61,6 +61,7 @@ import androidx.navigation.NavHostController
 import com.kharcha.app.data.TxnType
 import com.kharcha.app.ui.MainViewModel
 import com.kharcha.app.ui.Routes
+import com.kharcha.app.ui.goTab
 import com.kharcha.app.ui.components.BudgetBar
 import com.kharcha.app.ui.components.EmptyState
 import com.kharcha.app.ui.components.MonthSelector
@@ -85,6 +86,12 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
     var filter by rememberSaveable { mutableStateOf<TxnType?>(null) }
 
     val money by vm.money.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val accounts by vm.accounts.collectAsStateWithLifecycle()
+    val foundAccounts by com.kharcha.app.sms.AccountFinder.result.collectAsStateWithLifecycle()
+    val smsLauncher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res[android.Manifest.permission.READ_SMS] == true) vm.prefs.update { it.copy(smsTracking = true) }
+    }
     val scope by vm.scope.collectAsStateWithLifecycle()
 
     val totals = remember(txns) {
@@ -145,6 +152,28 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                     }
                 }
             }
+            // A new user: nothing set up yet, by hand or from SMS.
+            if (!settings.smsTracking && accounts.isNotEmpty() && accounts.all { it.last4.isEmpty() && it.updatedAt == 0L }) item {
+                com.kharcha.app.ui.components.SectionCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
+                    Text("Set up from your SMS", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Kharcha can read your bank SMS to add your accounts and credit cards, and to record payments as they arrive. " +
+                            "Messages are read on this phone. If you turn on sync or make a backup, recorded payments are included.",
+                        style = MaterialTheme.typography.bodyMedium, color = com.kharcha.app.ui.theme.LocalIos.current.secondaryLabel,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    com.kharcha.app.ui.ios.Button(
+                        onClick = { smsLauncher.launch(arrayOf(android.Manifest.permission.READ_SMS, android.Manifest.permission.RECEIVE_SMS)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Find my accounts") }
+                }
+            }
+            foundAccounts?.let { f -> item {
+                Banner(Icons.Filled.Sms, f.title, f.detail) {
+                    com.kharcha.app.sms.AccountFinder.seen()
+                    if (f.toMatch > 0) nav.navigate("mapaccounts") else if (f.accounts + f.cards > 0) nav.goTab("accounts")
+                }
+            } }
             money?.let { m ->
                 val short = m.outlook.shortfalls.firstOrNull { it.certain }
                 if (m.safe.wrong.isNotEmpty()) item {
