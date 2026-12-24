@@ -1,0 +1,892 @@
+package com.kharcha.app.data
+
+import androidx.room.withTransaction
+import com.kharcha.app.util.Fmt
+import com.kharcha.app.util.Period
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.time.LocalTime
+import java.util.UUID
+
+data class AccountBalance(val account: Account, val balance: Double)
+
+/** [pendingId] holds the payment (or -1 when nothing needs adding); [isNew] when a new entry was created for it. */
+data class CardPaymentResult(val pendingId: Long, val isNew: Boolean)
+
+/**
+ * All user edits go through here, so every write gets a sync id + timestamp and every delete leaves a tombstone.
+ * [onLocalChange] lets the app schedule a Google Drive sync after edits.
+ */
+class Repository(
+    val db: AppDatabase,
+    /** Who new transactions belong to on this phone. */
+    private val myPersonId: () -> String = { "" },
+    val notes: DuplicateNotes = MemoryDuplicateNotes(),
+    private val onLocalChange: () -> Unit = {},
+) {
+
+    val categories: Flow<List<Category>> = db.categories().observeAll()
+    val accounts: Flow<List<Account>> = db.accounts().observeAll()
+    val bills: Flow<List<Bill>> = db.bills().observeAll()
+    val loans: Flow<List<Loan>> = db.loans().observeAll()
+    val pending: Flow<List<PendingSms>> = db.pending().observePending()
+    val allTxns: Flow<List<Txn>> = db.txns().observeAll()
+    val people: Flow<List<Person>> = db.people().observeAll()
+
+    /** Expense uid -> amount paid back so far. */
+    val reimbursed: Flow<Map<String, Double>> = db.txns().observeReimbursed().map { l -> l.associate { it.uid to it.total } }
+
+    fun txnsIn(period: Period): Flow<List<Txn>> = db.txns().observeBetween(period.startMillis, period.endMillis)
+    fun txnsBetween(startMillis: Long, endMillis: Long): Flow<List<Txn>> = db.txns().observeBetween(startMillis, endMillis)
+    fun txnsForAccount(id: Long): Flow<List<Txn>> = db.txns().observeForAccount(id)
+
+    val balances: Flow<List<AccountBalance>> = combine(
+        accounts, db.txns().observeOutflows(), db.txns().observeTransfersIn()
+    ) { accs, out, inn ->
+        val o = out.associate { it.id to it.delta }
+        val i = inn.associate { it.id to it.delta }
+        accs.map { AccountBalance(it, it.openingBalance + (o[it.id] ?: 0.0) + (i[it.id] ?: 0.0)) }
+    }
+
+    private fun now() = System.currentTimeMillis()
+
+    private suspend fun tombstone(uid: String, table: String) {
+        if (uid.isNotEmpty()) db.tombstones().insertAll(listOf(Tombstone(uid, table, now())))
+    }
+
+    // ---------------- Transactions ----------------
+
+    suspend fun getTxn(id: Long) = db.txns().get(id)
+    suspend fun getTxnByUid(uid: String) = if (uid.isEmpty()) null else db.txns().byUid(uid)
+
+    suspend fun saveTxn(t: Txn): Long {
+        val id = db.withTransaction { saveTxnInTx(t) }
+        onLocalChange()
+        return id
+    }
+
+    private suspend fun saveTxnInTx(t: Txn, learn: Boolean = true): Long {
+        val existing = if (t.id != 0L) db.txns().get(t.id) else null
+        val stamped = t.copy(
+            uid = t.uid.ifEmpty { existing?.uid ?: newUid() }, updatedAt = now(),
+            rawMerchant = t.rawMerchant.ifEmpty { existing?.rawMerchant.orEmpty() },
+            smsRef = t.smsRef.ifEmpty { existing?.smsRef.orEmpty() },
+            owner = t.owner.ifEmpty { existing?.owner?.ifEmpty { null } ?: myPersonId() },
+        )
+        val id = if (stamped.id == 0L) db.txns().insert(stamped) else {
+            db.txns().update(stamped); stamped.id
+        }
+        // Reimbursements follow their expense's category and person, so the expense nets out in the right place.
+        if (stamped.type == TxnType.EXPENSE && !stamped.isMoneyBack) {
+            db.txns().reimbursementsOf(stamped.uid)
+                .filter { it.categoryId != stamped.categoryId || it.subCategoryId != stamped.subCategoryId || it.owner != stamped.owner }
+                .forEach { db.txns().update(it.copy(categoryId = stamped.categoryId, subCategoryId = stamped.subCategoryId, owner = stamped.owner, updatedAt = now())) }
+        }
+        if (learn) learn(stamped)
+        return id
+    }
+
+    /**
+     * Money moved between two of the user's own accounts arrives as two SMS: a debit on one and a credit on the
+     * other. Recorded on their own they would count as spending and income. When the SMS just recorded as [id]
+     * has its other half (same amount, the opposite direction, another of the user's bank accounts, within
+     * [OWN_TRANSFER_WINDOW]), and either side names the user or says "self", the two become one transfer.
+     */
+    private suspend fun pairOwnTransferInTx(id: Long) {
+        val t = db.txns().get(id) ?: return
+        if (t.source != "SMS" || t.isMoneyBack || t.type == TxnType.TRANSFER) return
+        val accounts = db.accounts().all().associateBy { it.id }
+        val ownAccount = { a: Long -> accounts[a]?.let { it.type == AccountType.BANK || it.type == AccountType.WALLET } == true }
+        if (!ownAccount(t.accountId)) return
+        val other = if (t.type == TxnType.EXPENSE) TxnType.INCOME else TxnType.EXPENSE
+        val names = ownNameTokens()
+        val mine = { m: String -> val s = m.lowercase(); SELF_WORDS.any { it in s } || names.any { it in s.replace(" ", "") } }
+        val half = db.txns().between(t.timestamp - OWN_TRANSFER_WINDOW, t.timestamp + OWN_TRANSFER_WINDOW + 1)
+            .filter {
+                it.id != t.id && it.type == other && it.source == "SMS" && !it.isMoneyBack && it.reimburses.isEmpty() &&
+                    kotlin.math.abs(it.amount - t.amount) < 0.005 && it.accountId != t.accountId && ownAccount(it.accountId) &&
+                    (mine(it.merchant) || mine(t.merchant))
+            }
+            .minByOrNull { kotlin.math.abs(it.timestamp - t.timestamp) } ?: return
+        val (out, into) = if (t.type == TxnType.EXPENSE) t to half else half to t
+        listOf(out, into).forEach { db.txns().delete(it.id); tombstone(it.uid, TABLE_TXNS) }
+        db.txns().insert(Txn(
+            uid = newUid(), updatedAt = now(), type = TxnType.TRANSFER, amount = out.amount, accountId = out.accountId,
+            toAccountId = into.accountId, timestamp = out.timestamp, merchant = "Own transfer", source = "SMS",
+            owner = out.owner.ifEmpty { myPersonId() },
+        ))
+    }
+
+    /** The phone owner's name, as words of 4+ letters ("Asha Verma" -> asha, verma), for spotting self transfers. */
+    private suspend fun ownNameTokens(): List<String> =
+        db.people().all().firstOrNull { it.uid == myPersonId() }?.name.orEmpty().lowercase()
+            .split(Regex("[^a-z]+")).filter { it.length >= 4 && it != "self" }
+
+    /** Deletes a transaction. Deleting an expense also deletes the reimbursements recorded against it. */
+    suspend fun deleteTxn(id: Long) {
+        db.withTransaction {
+            val t = db.txns().get(id) ?: return@withTransaction
+            val linked = if (t.uid.isNotEmpty() && !t.isMoneyBack) db.txns().reimbursementsOf(t.uid) else emptyList()
+            val siblings = if (t.splitGroup.isNotEmpty()) db.txns().inSplit(t.splitGroup).filter { it.id != t.id } else emptyList()
+            (listOf(t) + linked + siblings).forEach {
+                db.txns().delete(it.id)
+                tombstone(it.uid, TABLE_TXNS)
+            }
+        }
+        onLocalChange()
+    }
+
+    // ---------- Splitting a purchase across categories ----------
+
+    class SplitPart(val categoryId: Long?, val subCategoryId: Long?, val amount: Double)
+
+    /** All the rows of the purchase [t] belongs to: just [t] unless it is split. */
+    suspend fun splitOf(t: Txn): List<Txn> = if (t.splitGroup.isEmpty()) listOf(t) else db.txns().inSplit(t.splitGroup).ifEmpty { listOf(t) }
+
+    /**
+     * Records [base] as one row per category in [parts] (at least two, each over zero), sharing a split id. An existing
+     * purchase being split, or an already-split one being edited, has its rows reused so nothing is double counted.
+     * Returns an error message, or null when saved.
+     */
+    suspend fun saveSplit(base: Txn, parts: List<SplitPart>, fromPending: Long = 0): String? {
+        if (parts.size < 2) return "Add at least two categories"
+        if (parts.any { it.amount <= 0.0 }) return "Every part needs an amount"
+        if (base.type != TxnType.EXPENSE) return "Only expenses can be split"
+        var error: String? = null
+        db.withTransaction {
+            val group = base.splitGroup.ifEmpty { newUid() }
+            val old = db.txns().inSplit(group).toMutableList()
+            if (base.id != 0L && old.none { it.id == base.id }) db.txns().get(base.id)?.let { old.add(0, it) }
+            if (old.any { it.uid.isNotEmpty() && db.txns().reimbursementsOf(it.uid).isNotEmpty() }) {
+                error = "Remove its reimbursements before splitting"; return@withTransaction
+            }
+            val sms = if (fromPending > 0) db.pending().get(fromPending) else null
+            val raw = if (base.rawMerchant.isEmpty()) sms?.rawMerchant.orEmpty() else base.rawMerchant
+            parts.forEachIndexed { i, p ->
+                val reuse = old.getOrNull(i)
+                saveTxnInTx(
+                    base.copy(id = reuse?.id ?: 0, uid = reuse?.uid.orEmpty(), amount = p.amount, categoryId = p.categoryId,
+                        subCategoryId = p.subCategoryId, splitGroup = group, rawMerchant = raw, smsRef = sms?.fingerprint.orEmpty()),
+                    learn = false,
+                )
+            }
+            old.drop(parts.size).forEach { db.txns().delete(it.id); tombstone(it.uid, TABLE_TXNS) }
+            if (fromPending > 0) db.pending().setStatus(fromPending, PendingStatus.ADDED)
+        }
+        if (error == null) onLocalChange()
+        return error
+    }
+
+    /** Turns a split back into one row: the first part's row stays (the caller saves it with the whole amount), the rest go. */
+    suspend fun collapseSplit(group: String): Txn? {
+        var keep: Txn? = null
+        db.withTransaction {
+            val rows = db.txns().inSplit(group)
+            keep = rows.firstOrNull()
+            rows.drop(1).forEach { db.txns().delete(it.id); tombstone(it.uid, TABLE_TXNS) }
+        }
+        return keep
+    }
+
+    // ---------- Loans and EMIs ----------
+
+    suspend fun saveLoan(l: Loan): Long {
+        val existing = if (l.id != 0L) db.loans().get(l.id) else null
+        val stamped = l.copy(uid = l.uid.ifEmpty { existing?.uid ?: newUid() }, updatedAt = now())
+        val id = db.loans().upsert(stamped).let { if (stamped.id != 0L) stamped.id else it }
+        onLocalChange()
+        return id
+    }
+
+    suspend fun deleteLoan(id: Long) {
+        val l = db.loans().get(id)
+        db.loans().delete(id)
+        l?.let { tombstone(it.uid, TABLE_LOANS) }
+        onLocalChange()
+    }
+
+    suspend fun getLoan(id: Long) = db.loans().get(id)
+
+    /** The EMI payments recorded for a loan, newest first. */
+    fun loanPayments(loanUid: String): Flow<List<Txn>> = db.txns().observeForLoan(loanUid)
+
+    /** EMIs paid so far: the ones before the loan was added here plus the payments recorded. */
+    suspend fun paidCount(l: Loan): Int = l.paidBefore + db.txns().forLoan(l.uid).count { !it.isMoneyBack && it.amount > 0 }
+
+    /**
+     * Records the next EMI as an expense from the loan's account. Every phone gives instalment number k the same id,
+     * so paying it on two phones is one payment. Returns false if that instalment is already recorded or none is left.
+     */
+    suspend fun payLoanEmi(l: Loan, amount: Double = l.emi, on: LocalDate = LocalDate.now()): Boolean {
+        val k = paidCount(l) + 1
+        if (k > l.tenureMonths) return false
+        val uid = "loan:${l.uid}:$k"
+        if (db.txns().byUid(uid) != null) return false
+        saveFromForm(Txn(
+            uid = uid, type = TxnType.EXPENSE, amount = amount, categoryId = l.categoryId, subCategoryId = l.subCategoryId,
+            accountId = l.accountId, timestamp = Fmt.millis(on.atTime(LocalTime.now())), merchant = l.name,
+            note = "EMI $k of ${l.tenureMonths}", source = "LOAN", loanUid = l.uid,
+        ))
+        return true
+    }
+
+    /** The loan whose next EMI a debit of [amount] on [timestamp] most likely is, if any. */
+    suspend fun matchLoan(amount: Double, timestamp: Long): Loan? {
+        val day = Fmt.toDateTime(timestamp).toLocalDate().toEpochDay()
+        return db.loans().all().filter { it.active && LoanMath.looksLikeEmi(it, amount) }.firstOrNull { l ->
+            val next = LoanMath.status(l, paidCount(l)).next ?: return@firstOrNull false
+            kotlin.math.abs(next.due.toEpochDay() - day) <= LOAN_MATCH_DAYS
+        }
+    }
+
+    suspend fun reimbursementsOf(expense: Txn): List<Txn> =
+        if (expense.uid.isEmpty()) emptyList() else db.txns().reimbursementsOf(expense.uid)
+
+    /** Recent expenses that a reimbursement can be recorded against. */
+    suspend fun reimbursableExpenses(days: Int = 180): List<Txn> =
+        db.txns().expensesSince(System.currentTimeMillis() - days * 24L * 3600 * 1000).filter { !it.isMoneyBack }
+
+    /**
+     * Records money received for [expense] (an employer or friend paying it back). Only what isn't paid back stays as
+     * spending. [replacing] is the reimbursement being edited, if any; [fromPending] marks a detected SMS as used.
+     * Returns null on success, or why it couldn't be saved.
+     */
+    suspend fun saveReimbursement(
+        expense: Txn, amount: Double, accountId: Long, timestamp: Long, note: String,
+        replacing: Txn? = null, fromPending: Long = 0, merchant: String = "",
+    ): String? {
+        if (amount <= 0) return "Enter an amount"
+        if (expense.type != TxnType.EXPENSE || expense.isMoneyBack || expense.uid.isEmpty()) return "Choose an expense to pay back"
+        if (replacing != null && replacing.uid == expense.uid) return "An expense can't pay back itself"
+        val result = db.withTransaction {
+            val others = db.txns().reimbursementsOf(expense.uid).filter { it.id != replacing?.id }
+            val left = expense.amount + others.sumOf { it.amount }
+            if (amount > left + 0.005) return@withTransaction "Only ${Fmt.money(left.coerceAtLeast(0.0))} of this expense is left to pay back"
+            saveTxnInTx(
+                Txn(
+                    id = replacing?.id ?: 0, uid = replacing?.uid ?: "",
+                    type = TxnType.EXPENSE, amount = -amount, categoryId = expense.categoryId, subCategoryId = expense.subCategoryId,
+                    accountId = accountId, timestamp = timestamp, merchant = merchant.ifBlank { expense.merchant }, note = note,
+                    source = replacing?.source ?: if (fromPending > 0) "SMS" else "MANUAL", owner = expense.owner, reimburses = expense.uid,
+                )
+            )
+            if (fromPending > 0) db.pending().setStatus(fromPending, PendingStatus.ADDED)
+            null
+        }
+        if (result == null) onLocalChange()
+        return result
+    }
+
+    /**
+     * Credits SMS tracking found since shortly before [expense] (money rarely comes back before it is spent):
+     * SMS still waiting in Detected, and credits already added as income. Newest first.
+     */
+    suspend fun smsCreditsFor(expense: Txn): List<SmsCredit> {
+        val since = expense.timestamp - 86_400_000L
+        val waiting = db.pending().pendingCreditsSince(since).map { SmsCredit(it.amount, it.timestamp, it.merchant, it.accountId, pending = it) }
+        val added = db.txns().smsIncomeSince(since).map { SmsCredit(it.amount, it.timestamp, it.merchant, it.accountId, recorded = it) }
+        return (waiting + added).sortedByDescending { it.timestamp }
+    }
+
+    /** Saves a transaction entered on the add/edit screen, and marks the SMS or bill it came from as done. */
+    suspend fun saveFromForm(t: Txn, fromPending: Long = 0, fromBill: Long = 0): Long {
+        val id = db.withTransaction {
+            val sms = if (fromPending > 0) db.pending().get(fromPending) else null
+            val raw = if (t.rawMerchant.isEmpty()) sms?.rawMerchant.orEmpty() else t.rawMerchant
+            val id = saveTxnInTx(t.copy(rawMerchant = raw, smsRef = if (t.smsRef.isEmpty()) sms?.fingerprint.orEmpty() else t.smsRef))
+            if (fromPending > 0) db.pending().setStatus(fromPending, PendingStatus.ADDED)
+            if (fromBill > 0) db.bills().get(fromBill)?.let { advanceBillInTx(it) }
+            id
+        }
+        onLocalChange()
+        return id
+    }
+
+    suspend fun getBill(id: Long) = db.bills().get(id)
+
+    /** Transactions recorded before [ts]: what a card owed when an SMS arrived. */
+    suspend fun txnsBefore(ts: Long) = db.txns().between(0, ts)
+
+    // ---------- Merchant names ----------
+
+    /** What to show for a merchant an SMS named: the user's own name for it, else the built-in vendor name, else as given. */
+    suspend fun nameFor(raw: String): String =
+        db.aliases().get(merchantKey(raw))?.name ?: com.kharcha.app.sms.MerchantDirectory.displayName(raw)
+
+    private fun codeOf(t: Txn) = t.rawMerchant.ifEmpty { t.merchant }
+    private fun codeOf(p: PendingSms) = p.rawMerchant.ifEmpty { p.merchant }
+
+    /**
+     * How many other recorded transactions and waiting SMS carry the merchant code [code] and would change if it
+     * were renamed to [newName]. [exceptTxn] / [exceptPending] is the one being edited.
+     */
+    suspend fun renameCount(code: String, newName: String, exceptTxn: Long = 0, exceptPending: Long = 0): Int {
+        val key = merchantKey(code)
+        if (key.isEmpty()) return 0
+        val txns = db.txns().all().count { it.id != exceptTxn && it.type != TxnType.TRANSFER && merchantKey(codeOf(it)) == key && it.merchant != newName }
+        val waiting = db.pending().pendingNow().count { it.id != exceptPending && it.type != TxnType.TRANSFER && merchantKey(codeOf(it)) == key && it.merchant != newName }
+        return txns + waiting
+    }
+
+    /**
+     * Names the merchant code [code] as [newName]: every recorded transaction and waiting SMS with that code is
+     * renamed now, and later SMS with the code are named the same. Returns how many were renamed.
+     */
+    suspend fun renameMerchant(code: String, newName: String): Int {
+        val key = merchantKey(code)
+        val name = newName.trim()
+        if (key.isEmpty() || name.isEmpty()) return 0
+        var n = 0
+        db.withTransaction {
+            db.aliases().upsert(MerchantAlias(key, name, now()))
+            db.txns().all().filter { it.type != TxnType.TRANSFER && merchantKey(codeOf(it)) == key && it.merchant != name }.forEach {
+                db.txns().update(it.copy(merchant = name, rawMerchant = codeOf(it), updatedAt = now())); n++
+            }
+            db.pending().pendingNow().filter { it.type != TxnType.TRANSFER && merchantKey(codeOf(it)) == key && it.merchant != name }.forEach {
+                db.pending().update(it.copy(merchant = name, rawMerchant = codeOf(it))); n++
+            }
+        }
+        onLocalChange()
+        return n
+    }
+
+    /** Remember merchant -> category so future SMS from this merchant are auto-categorised. */
+    private suspend fun learn(t: Txn) {
+        val key = merchantKey(t.merchant)
+        if (key.isNotEmpty() && t.categoryId != null && t.type != TxnType.TRANSFER) {
+            db.rules().upsert(MerchantRule(key, t.categoryId, t.subCategoryId, now()))
+            // Bank SMS from the same merchant still waiting for review get the category just chosen.
+            db.pending().pendingNow()
+                .filter { it.type == t.type && sameMerchant(merchantKey(it.merchant), key) }
+                .forEach { db.pending().setCategory(it.id, t.categoryId, t.subCategoryId) }
+        }
+    }
+
+    // ---------------- People ----------------
+
+    /** Makes sure this phone's person exists and that older transactions belong to someone. */
+    suspend fun ensureSelf() {
+        val me = myPersonId()
+        if (me.isEmpty()) return
+        if (db.people().get(me) == null) db.people().upsert(Person(me, "", PERSON_COLORS[0], now()))
+        db.txns().claimUnowned(me, now())
+    }
+
+    suspend fun savePerson(p: Person) {
+        db.people().upsert(p.copy(updatedAt = now()))
+        onLocalChange()
+    }
+
+    /**
+     * This phone now acts as [uid] (an existing household member). The person it used before is removed if it
+     * has no transactions, so it doesn't linger as a ghost member.
+     */
+    suspend fun switchSelf(uid: String, previous: String) {
+        if (uid == previous) return
+        if (previous.isNotEmpty() && db.txns().countOwned(previous) == 0) {
+            db.people().delete(previous)
+            tombstone(previous, TABLE_PEOPLE)
+        }
+        onLocalChange()
+    }
+
+    // ---------------- Categories / accounts ----------------
+
+    suspend fun saveCategory(c: Category): Long {
+        val id = saveCategoryInTx(c)
+        onLocalChange()
+        return id
+    }
+
+    private suspend fun saveCategoryInTx(c: Category): Long {
+        val existing = if (c.id != 0L) db.categories().get(c.id) else null
+        val stamped = c.copy(uid = c.uid.ifEmpty { existing?.uid ?: newUid() }, updatedAt = now())
+        return if (stamped.id == 0L) db.categories().insert(stamped) else {
+            db.categories().update(stamped); stamped.id
+        }
+    }
+
+    /** Saves a top-level category and keeps its sub-categories in the same 50/30/20 group. */
+    suspend fun saveCategoryWithSubs(c: Category): Long {
+        val id = db.withTransaction {
+            val id = saveCategoryInTx(c)
+            if (c.parentId == null && c.id != 0L) {
+                db.categories().all().filter { it.parentId == c.id && it.group != c.group }
+                    .forEach { saveCategoryInTx(it.copy(group = c.group)) }
+            }
+            id
+        }
+        onLocalChange()
+        return id
+    }
+
+    suspend fun deleteCategory(c: Category) {
+        db.withTransaction {
+            val n = now()
+            if (c.parentId == null) db.txns().clearCategory(c.id, n) else db.txns().clearSubCategory(c.id, n)
+            val doomed = db.categories().all().filter { it.id == c.id || it.parentId == c.id }
+            db.categories().deleteWithChildren(c.id)
+            doomed.forEach { tombstone(it.uid, TABLE_CATEGORIES) }
+        }
+        onLocalChange()
+    }
+
+    suspend fun saveAccount(a: Account): Long {
+        val existing = if (a.id != 0L) db.accounts().get(a.id) else null
+        val stamped = a.copy(uid = a.uid.ifEmpty { existing?.uid ?: newUid() }, updatedAt = now())
+        val id = if (stamped.id == 0L) db.accounts().insert(stamped) else {
+            db.accounts().update(stamped); stamped.id
+        }
+        onLocalChange()
+        return id
+    }
+
+    /**
+     * Repair for transactions added from an SMS by older versions: links the SMS (found by amount, time and type),
+     * re-reads the merchant with the current parser when the user never renamed it, and gives an uncategorised
+     * transaction the category the merchant or the SMS text points to. Safe to run again. Returns how many changed.
+     */
+    suspend fun relinkSms(): Int {
+        val sms = db.pending().added()
+        if (sms.isEmpty()) return 0
+        var n = 0
+        db.withTransaction {
+            val all = db.txns().all()
+            val used = all.map { it.smsRef }.filter { it.isNotEmpty() }.toMutableSet()
+            val categories = db.categories().all()
+            val rules = rules()
+            for (t in all.filter { it.source == "SMS" && it.type != TxnType.TRANSFER }) {
+                val p = if (t.smsRef.isNotEmpty()) sms.firstOrNull { it.fingerprint == t.smsRef }
+                else sms.firstOrNull {
+                    it.fingerprint !in used && it.timestamp == t.timestamp && it.type == t.type &&
+                        kotlin.math.abs(it.amount) == kotlin.math.abs(t.amount) && it.merchant == t.merchant
+                }
+                if (p == null) continue
+                used += p.fingerprint
+                val parsed = com.kharcha.app.sms.SmsParser.parse(p.body)
+                val fresh = parsed?.merchant.orEmpty()
+                // Not renamed by the user: still what the SMS gave (or what an earlier repair put there).
+                val unedited = t.merchant.isEmpty() || t.merchant == p.merchant || t.merchant == t.rawMerchant
+                val merchant = if (unedited && fresh.isNotEmpty() && fresh != t.merchant) nameFor(fresh) else t.merchant
+                var cat = t.categoryId; var sub = t.subCategoryId
+                if (cat == null && !t.isReimbursement) {
+                    val (c, sc) = com.kharcha.app.sms.CategoryGuesser.guess(merchant, p.body, t.type, categories, rules)
+                        .takeIf { it.first != null } ?: com.kharcha.app.sms.CategoryGuesser.guess(fresh, p.body, t.type, categories, rules)
+                    cat = c; sub = sc
+                }
+                val updated = t.copy(
+                    smsRef = p.fingerprint, merchant = merchant,
+                    rawMerchant = if (merchant != t.merchant && fresh.isNotEmpty()) fresh else t.rawMerchant,
+                    categoryId = cat, subCategoryId = sub,
+                )
+                if (updated != t) { db.txns().update(updated.copy(updatedAt = now())); n++ }
+            }
+        }
+        if (n > 0) onLocalChange()
+        return n
+    }
+
+    // ---------- Payments reported more than once ----------
+
+    /**
+     * Files [p] under the alert that already reported the same payment. False when it is news. A bank's SMS arriving after an app's
+     * notification takes its place: it names the real account ([accountId]), and an SMS payment may sync.
+     */
+    suspend fun mergeIfRepeated(p: PendingSms, accountId: Long?): Boolean {
+        var changed = false
+        val merged = db.withTransaction {
+            val known = db.pending().between(p.timestamp - Duplicates.REF_WINDOW, p.timestamp + Duplicates.REF_WINDOW)
+            val main = Duplicates.repeated(p, known, notes.merged()) ?: return@withTransaction false
+            if (main.isApp && !p.isApp && main.type == p.type) {
+                takeOverInTx(main, p.copy(accountId = accountId))
+                changed = true
+                return@withTransaction true
+            }
+            db.pending().insert(p.copy(status = PendingStatus.MERGED))
+            notes.setMerged(p.fingerprint, main.fingerprint)
+            // The second alert often names the shop when the first didn't.
+            if (!Duplicates.vague(p.merchant) && p.type != TxnType.TRANSFER) {
+                // Noted before the name is stored, so sync can't pick it up in between.
+                if (p.isApp && Duplicates.vague(main.merchant)) notes.setFilledFromApps(main.fingerprint)
+                if (main.status == PendingStatus.PENDING && Duplicates.vague(main.merchant) && main.type == p.type) {
+                    db.pending().update(main.copy(merchant = p.merchant, rawMerchant = p.rawMerchant,
+                        categoryId = main.categoryId ?: p.categoryId, subCategoryId = if (main.categoryId == null) p.subCategoryId else main.subCategoryId))
+                }
+                db.txns().fromAlert(main.fingerprint).singleOrNull()?.takeIf { it.type == p.type && Duplicates.vague(it.merchant) }?.let { t ->
+                    saveTxnInTx(t.copy(merchant = p.merchant, rawMerchant = p.rawMerchant,
+                        categoryId = t.categoryId ?: p.categoryId, subCategoryId = if (t.categoryId == null) p.subCategoryId else t.subCategoryId), learn = false)
+                    changed = true
+                }
+            }
+            true
+        }
+        if (changed) onLocalChange()
+        return merged
+    }
+
+    /** Makes the SMS [p] the main alert of a payment first seen in the notification [main]. */
+    private suspend fun takeOverInTx(main: PendingSms, p: PendingSms) {
+        // The name in the app is kept when the SMS has none, or only a UPI id that differs from it; it then stays off sync.
+        val ownName = !Duplicates.vague(p.merchant) &&
+            (Duplicates.vague(main.merchant) || sameMerchant(merchantKey(main.merchant), merchantKey(p.merchant)))
+        if (!ownName && !Duplicates.vague(main.merchant)) notes.setFilledFromApps(p.fingerprint)
+        db.pending().insert(p.copy(
+            status = main.status, merchant = if (ownName) p.merchant else main.merchant, rawMerchant = if (ownName) p.rawMerchant else main.rawMerchant,
+            categoryId = p.categoryId ?: main.categoryId, subCategoryId = if (p.categoryId == null) main.subCategoryId else p.subCategoryId,
+            accountId = p.accountId ?: main.accountId,
+        ))
+        db.pending().setStatus(main.id, PendingStatus.MERGED)
+        notes.merged().filterValues { it == main.fingerprint }.keys.forEach { notes.setMerged(it, p.fingerprint) }
+        notes.setMerged(main.fingerprint, p.fingerprint)
+        val guessed = main.accountId ?: defaultAccountId()
+        db.txns().fromAlert(main.fingerprint).forEach { t ->
+            val untouched = t.merchant == main.merchant
+            saveTxnInTx(t.copy(
+                smsRef = p.fingerprint,
+                // The app didn't say which account; the bank does. Left alone if the user has chosen one.
+                accountId = if (p.accountId != null && main.last4.isEmpty() && t.accountId == guessed) p.accountId else t.accountId,
+                merchant = if (untouched && ownName) p.merchant else t.merchant, rawMerchant = if (untouched && ownName) p.rawMerchant else t.rawMerchant,
+                categoryId = t.categoryId ?: p.categoryId, subCategoryId = if (t.categoryId == null) p.subCategoryId else t.subCategoryId,
+            ), learn = false)
+        }
+    }
+
+    /** App payments were held back from sync until now: marks them as changed, so the other phones take the full version. */
+    suspend fun releaseAppTxns() {
+        val filled = notes.filledFromApps()
+        db.withTransaction {
+            db.txns().all().filter { it.smsRef.startsWith(APP_PREFIX) || it.uid in filled || Duplicates.keyOf(it) in filled }
+                // Always later than before, even if another phone with a fast clock changed it last.
+                .forEach { db.txns().update(it.copy(updatedAt = maxOf(now(), it.updatedAt + 1))) }
+        }
+        onLocalChange()
+    }
+
+    /** The other alerts about a transaction, besides the one it was made from. */
+    suspend fun alsoReported(t: Txn): List<PendingSms> =
+        if (t.smsRef.isEmpty()) emptyList()
+        else notes.merged().filterValues { it == t.smsRef }.keys.mapNotNull { db.pending().byFingerprint(it) }.sortedBy { it.timestamp }
+
+    class AutoMerged(val alert: PendingSms, val txn: Txn)
+
+    /** Recorded transactions reported more than once, newest first. */
+    suspend fun autoMerged(since: Long): List<AutoMerged> = notes.merged().mapNotNull { (dup, main) ->
+        val a = db.pending().byFingerprint(dup)?.takeIf { it.timestamp >= since } ?: return@mapNotNull null
+        AutoMerged(a, db.txns().fromAlert(main).firstOrNull() ?: return@mapNotNull null)
+    }.sortedByDescending { it.alert.timestamp }
+
+    /** A merge was wrong: the alert becomes its own transaction, and the two are not matched again. */
+    suspend fun separate(alert: PendingSms): Boolean {
+        val main = notes.merged()[alert.fingerprint] ?: return false
+        val like = db.txns().fromAlert(main).firstOrNull()
+        val p = alert.copy(status = PendingStatus.PENDING, accountId = alert.accountId ?: like?.accountId)
+        db.pending().update(p)
+        notes.removeMerged(alert.fingerprint)
+        notes.setSeparate(alert.fingerprint, main)
+        val account = p.accountId ?: defaultAccountId() ?: return false
+        return acceptPending(p, account)
+    }
+
+    /** Pairs of recorded transactions that may be one payment, for the user to decide. Updates as things change. */
+    val possibleDuplicates: Flow<List<Pair<Txn, Txn>>> = combine(allTxns, accounts, notes.changes) { txns, accs, _ ->
+        val byId = accs.associateBy { it.id }
+        val since = now() - DUPLICATE_DAYS * 24 * 3600 * 1000
+        val alerts = db.pending().between(since, Long.MAX_VALUE).associateBy { it.fingerprint }
+        Duplicates.suspects(txns.filter { it.timestamp >= since }, alerts, notes) { id -> byId[id]?.let { Reconcile.root(it, accs).id } ?: id }
+    }.flowOn(kotlinx.coroutines.Dispatchers.IO)
+
+    fun keepBoth(a: Txn, b: Txn) = notes.setSeparate(Duplicates.keyOf(a), Duplicates.keyOf(b))
+
+    /** Two transactions are one payment: keeps the more complete one, filled in from the other. Returns a problem, or null. */
+    suspend fun mergeTxns(a: Txn, b: Txn): String? {
+        val problem = db.withTransaction {
+            val x = db.txns().get(a.id); val y = db.txns().get(b.id)
+            if (x == null || y == null) return@withTransaction "One of them is already gone"
+            val tied = listOf(x, y).filter { it.splitGroup.isNotEmpty() || it.loanUid.isNotEmpty() || (it.uid.isNotEmpty() && db.txns().reimbursementsOf(it.uid).isNotEmpty()) }
+            if (tied.size == 2) return@withTransaction "Both have a split, reimbursement or loan. Delete one yourself."
+            val keep = tied.firstOrNull() ?: listOf(x, y).maxByOrNull { t ->
+                (if (t.categoryId != null) 4 else 0) + (if (!Duplicates.vague(t.merchant)) 2 else 0) + (if (t.note.isNotEmpty() || t.tags.isNotEmpty()) 1 else 0)
+            }!!
+            val drop = if (keep.id == x.id) y else x
+            val named = if (Duplicates.vague(keep.merchant)) drop else keep
+            val filed = if (keep.categoryId == null) drop else keep
+            val fromApps = notes.filledFromApps()
+            fun held(t: Txn) = t.smsRef.startsWith(APP_PREFIX) || t.uid in fromApps || Duplicates.keyOf(t) in fromApps
+            if (held(keep) || (held(drop) && (named === drop || filed === drop))) notes.setFilledFromApps(keep.uid)
+            saveTxnInTx(keep.copy(
+                merchant = named.merchant.ifEmpty { keep.merchant }, rawMerchant = named.rawMerchant,
+                categoryId = filed.categoryId, subCategoryId = filed.subCategoryId,
+                note = listOf(keep.note, drop.note).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+                tags = (keep.tags.split(',') + drop.tags.split(',')).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(","),
+                smsRef = keep.smsRef.ifEmpty { drop.smsRef },
+            ), learn = false)
+            if (keep.smsRef.isNotEmpty() && drop.smsRef.isNotEmpty()) {
+                db.pending().byFingerprint(drop.smsRef)?.let { db.pending().setStatus(it.id, PendingStatus.MERGED) }
+                notes.merged().filterValues { it == drop.smsRef }.keys.forEach { notes.setMerged(it, keep.smsRef) }
+                notes.setMerged(drop.smsRef, keep.smsRef)
+            }
+            db.txns().delete(drop.id); tombstone(drop.uid, TABLE_TXNS)
+            null
+        }
+        if (problem == null) onLocalChange()
+        return problem
+    }
+
+    /** The bank SMS a transaction was made from, if this phone read it. */
+    suspend fun smsFor(t: Txn): PendingSms? = if (t.smsRef.isEmpty()) null else db.pending().byFingerprint(t.smsRef)
+
+    /** One choice on the match-accounts screen: [target] is an account uid, [NEW] to add an account for the number, or blank to skip. */
+    class AccountPick(val bank: String, val card: Boolean, val last4: String, val target: String)
+
+    /** Gives each chosen account its number (so later SMS match it), or adds an account for numbers with none. Returns how many were applied. */
+    suspend fun mapAccounts(picks: List<AccountPick>): Int {
+        var n = 0
+        for (p in picks) {
+            if (p.target.isEmpty()) continue
+            if (p.target == NEW) {
+                val name = p.bank.lowercase().replaceFirstChar { it.uppercase() }.let { if (p.bank.length <= 4) p.bank else it }
+                saveAccount(Account(
+                    name = if (p.card) "$name Card ••${p.last4}" else "$name ••${p.last4}", last4 = p.last4,
+                    type = if (p.card) AccountType.CREDIT_CARD else AccountType.BANK,
+                    color = db.accounts().all().firstOrNull { it.name.uppercase().replace(" ", "").contains(p.bank) }?.color ?: 0xFF1E6B52,
+                ))
+            } else {
+                val a = db.accounts().all().firstOrNull { it.uid == p.target } ?: continue
+                saveAccount(a.copy(last4 = p.last4))
+            }
+            n++
+        }
+        return n
+    }
+
+    /** Puts accounts named "Bank - purpose" inside one account per bank (see [Pots.bankGroups]). Returns how many banks were grouped. */
+    suspend fun groupByBank(): Int {
+        val groups = Pots.bankGroups(db.accounts().all())
+        for (g in groups) {
+            val parent = g.existing ?: db.accounts().get(saveAccount(Pots.bankAccount(g)))!!
+            // A bank's own account named just "<Bank>" is not a pot of itself.
+            val all = db.accounts().all()
+            g.members.filter { it.id != parent.id }.forEach { m ->
+                // Pots go one level deep: anything that was a pot of this account becomes a pot of the bank instead.
+                all.filter { it.parentUid == m.uid }.forEach { saveAccount(it.copy(parentUid = parent.uid)) }
+                saveAccount(m.copy(parentUid = parent.uid))
+            }
+        }
+        return groups.size
+    }
+
+    /** Deletes an account if unused, otherwise archives it. Returns true if deleted. */
+    suspend fun deleteOrArchiveAccount(a: Account): Boolean {
+        val deleted = if (db.txns().countForAccount(a.id) == 0) {
+            db.accounts().delete(a)
+            tombstone(a.uid, TABLE_ACCOUNTS)
+            true
+        } else {
+            db.accounts().update(a.copy(archived = true, updatedAt = now()))
+            false
+        }
+        onLocalChange()
+        return deleted
+    }
+
+    // ---------------- Bills / scheduled ----------------
+
+    suspend fun saveBill(b: Bill): Long {
+        val existing = if (b.id != 0L) db.bills().get(b.id) else null
+        val stamped = b.copy(uid = b.uid.ifEmpty { existing?.uid ?: newUid() }, updatedAt = now())
+        val id = db.bills().upsert(stamped).let { if (stamped.id != 0L) stamped.id else it }
+        onLocalChange()
+        return id
+    }
+
+    suspend fun deleteBill(id: Long) {
+        val b = db.bills().get(id)
+        db.bills().delete(id)
+        b?.let { tombstone(it.uid, TABLE_BILLS) }
+        onLocalChange()
+    }
+
+    /** Records the bill as a transaction (dated today, or on the due date when auto-added) and moves it to the next due date. */
+    suspend fun payBill(b: Bill, onDueDate: Boolean = false, amount: Double = b.amount) {
+        val day = if (onDueDate) LocalDate.ofEpochDay(b.nextDue) else LocalDate.now()
+        val ts = Fmt.millis(day.atTime(if (onDueDate) LocalTime.of(9, 0) else LocalTime.now()))
+        // Both phones run the scheduler: the same occurrence gets the same id, so it syncs as one transaction.
+        val uid = if (onDueDate && b.uid.isNotEmpty()) "bill:${b.uid}:${b.nextDue}" else ""
+        db.withTransaction {
+            // Already recorded (by a run that overlapped this one, or by the partner's phone through sync).
+            if (uid.isEmpty() || db.txns().byUid(uid) == null) {
+                saveTxnInTx(
+                    Txn(
+                        uid = uid, type = b.type, amount = amount, categoryId = b.categoryId, subCategoryId = b.subCategoryId,
+                        accountId = b.accountId, toAccountId = b.toAccountId, timestamp = ts,
+                        merchant = b.name, note = b.note, source = if (onDueDate) "SCHEDULED" else "BILL", billId = b.id,
+                    )
+                )
+            }
+            advanceBillInTx(b)
+        }
+        onLocalChange()
+    }
+
+    suspend fun advanceBill(b: Bill) {
+        db.withTransaction { advanceBillInTx(b) }
+        onLocalChange()
+    }
+
+    private suspend fun advanceBillInTx(b: Bill) {
+        val next = if (b.frequency == Frequency.ONCE) b.copy(active = false) else b.copy(nextDue = nextDue(b.nextDue, b.frequency))
+        db.bills().upsert(next.copy(uid = next.uid.ifEmpty { newUid() }, updatedAt = now()))
+    }
+
+    // ---------------- SMS ----------------
+
+    suspend fun rules(): List<MerchantRule> = db.rules().all()
+    suspend fun addPending(p: PendingSms): Long = db.pending().insert(p)
+
+    /** True when this SMS was captured before (within [SAME_SMS_WINDOW] of [timestamp]). */
+    suspend fun seenSms(sender: String, body: String, timestamp: Long): Boolean =
+        db.pending().countSame(sender, body, timestamp - SAME_SMS_WINDOW, timestamp + SAME_SMS_WINDOW) > 0
+    suspend fun getPending(id: Long) = db.pending().get(id)
+    suspend fun setPendingStatus(id: Long, s: PendingStatus) = db.pending().setStatus(id, s)
+    suspend fun ignoreAllPending() = db.pending().ignoreAll()
+
+    /**
+     * Records a detected SMS as a transaction. A card bill payment needs to know the card; when it doesn't, it stays
+     * waiting for review and this returns false.
+     */
+    /** The account an SMS is booked to when it doesn't say which: the default spending account, else the first bank. */
+    suspend fun defaultAccountId(): Long? {
+        val accounts = db.accounts().all().filter { !it.archived }
+        return (accounts.firstOrNull { it.name == Seed.DEFAULT_EXPENSE_ACCOUNT }
+            ?: accounts.firstOrNull { it.type == AccountType.BANK } ?: accounts.firstOrNull())?.id
+    }
+
+    /**
+     * Adds everything still waiting in Detected. A card bill payment whose card isn't known stays, since it can't be
+     * booked to anything. Returns how many were added.
+     */
+    suspend fun addAllWaiting(): Int {
+        val fallback = defaultAccountId() ?: return 0
+        return db.pending().pendingNow().count { runCatching { acceptPending(it, fallback) }.getOrDefault(false) }
+    }
+
+    suspend fun acceptPending(p: PendingSms, fallbackAccountId: Long): Boolean {
+        val from = p.accountId ?: fallbackAccountId
+        if (p.type == TxnType.TRANSFER && (p.toAccountId == null || p.toAccountId == from)) return false
+        db.withTransaction {
+            // Added already (e.g. "Add" tapped twice, or added from the notification and the list).
+            if (db.pending().get(p.id)?.status != PendingStatus.PENDING) return@withTransaction
+            val loan = if (p.type == TxnType.EXPENSE && p.amount > 0) matchLoan(p.amount, p.timestamp) else null
+            val saved = saveTxnInTx(Txn(
+                type = p.type, amount = p.amount, loanUid = loan?.uid.orEmpty(),
+                categoryId = if (p.type == TxnType.TRANSFER) null else p.categoryId ?: loan?.categoryId,
+                subCategoryId = if (p.type == TxnType.TRANSFER) null else if (p.categoryId == null) loan?.subCategoryId else p.subCategoryId,
+                accountId = from, toAccountId = if (p.type == TxnType.TRANSFER) p.toAccountId else null,
+                timestamp = p.timestamp, merchant = p.merchant, note = "", source = "SMS", rawMerchant = p.rawMerchant, smsRef = p.fingerprint,
+            ))
+            if (p.type != TxnType.TRANSFER) pairOwnTransferInTx(saved)
+            db.pending().setStatus(p.id, PendingStatus.ADDED)
+        }
+        onLocalChange()
+        return true
+    }
+
+    /**
+     * Adds a detected card bill payment, unless it is the other half of one already known. Paying a card bill
+     * usually sends two SMS (the bank's "debited" and the card's "payment received"), and the user may have
+     * entered the transfer by hand. Returns the id of the waiting entry that now holds this payment (new or
+     * merged), or -1 when it is a duplicate or already recorded.
+     */
+    suspend fun addCardPayment(p: PendingSms): CardPaymentResult = db.withTransaction { addCardPaymentInTx(p) }
+
+    private suspend fun addCardPaymentInTx(p: PendingSms): CardPaymentResult {
+        val window = 4L * 24 * 3600 * 1000
+        val fits = { from: Long?, to: Long?, amount: Double ->
+            kotlin.math.abs(amount - p.amount) < 0.5 &&
+                (p.accountId == null || from == null || from == p.accountId) &&
+                (p.toAccountId == null || to == null || to == p.toAccountId)
+        }
+        // A payment already recorded: same card, same amount. Its bank may have been a guess (the card's SMS came
+        // first and was added from the default account): the bank's own SMS corrects it.
+        val recorded = db.txns().between(p.timestamp - window, p.timestamp + window)
+            .filter { it.type == TxnType.TRANSFER && fits(null, it.toAccountId, it.amount) && (p.toAccountId != null || fits(it.accountId, null, it.amount)) }
+            .minByOrNull { kotlin.math.abs(it.timestamp - p.timestamp) }
+        // This SMS is the other half of a payment already known: keep it, hidden, so a later inbox scan skips it.
+        val absorbed = suspend { db.pending().insert(p.copy(status = PendingStatus.MERGED)) }
+        if (recorded != null) {
+            if (p.accountId != null && recorded.accountId != p.accountId && recorded.source == "SMS" && recorded.toAccountId != p.accountId) {
+                saveTxnInTx(recorded.copy(accountId = p.accountId, timestamp = p.timestamp))
+            }
+            absorbed()
+            return CardPaymentResult(-1, false)
+        }
+        val twin = db.pending().transfersBetween(p.timestamp - window, p.timestamp + window)
+            .filter { it.status != PendingStatus.MERGED && it.fingerprint != p.fingerprint && fits(it.accountId, it.toAccountId, it.amount) }
+            .minByOrNull { kotlin.math.abs(it.timestamp - p.timestamp) }
+        if (twin != null) {
+            absorbed()
+            if (twin.status != PendingStatus.PENDING) return CardPaymentResult(-1, false)
+            val merged = twin.copy(
+                accountId = twin.accountId ?: p.accountId, toAccountId = twin.toAccountId ?: p.toAccountId,
+                merchant = if (twin.toAccountId == null && p.toAccountId != null) p.merchant else twin.merchant,
+                // Keep the bank's SMS time: that is when the money left.
+                timestamp = if (twin.accountId == null && p.accountId != null) p.timestamp else twin.timestamp,
+                last4 = twin.last4.ifEmpty { p.last4 },
+            )
+            if (merged != twin) db.pending().update(merged)
+            return CardPaymentResult(twin.id, false)
+        }
+        val id = db.pending().insert(p)
+        return CardPaymentResult(if (id > 0) id else -1, id > 0)
+    }
+
+    companion object {
+        /** A sent time and a received time of one SMS are never further apart than this. */
+        const val SAME_SMS_WINDOW = 6L * 3600 * 1000
+        /** A debit this close (in days) to a loan's due date, for its EMI amount, is taken for that EMI. */
+        const val LOAN_MATCH_DAYS = 7L
+        const val NEW = "NEW"
+        /** How far back look-alike transactions are searched for. */
+        const val DUPLICATE_DAYS = 90L
+        /** The two SMS of a transfer between the user's own accounts arrive this close together. */
+        const val OWN_TRANSFER_WINDOW = 2L * 3600 * 1000
+        private val SELF_WORDS = listOf("self", "own a/c", "own account", "a/c transfer", "account transfer", "fund transfer to own")
+        const val TABLE_CATEGORIES = "categories"
+        const val TABLE_ACCOUNTS = "accounts"
+        const val TABLE_TXNS = "txns"
+        const val TABLE_BILLS = "bills"
+        const val TABLE_LOANS = "loans"
+        const val TABLE_RULES = "rules"
+        const val TABLE_PEOPLE = "people"
+        val PERSON_COLORS = listOf(0xFF1E6B52, 0xFF3A6FD8, 0xFFD6609A, 0xFFE59A1C, 0xFF7B52C9, 0xFF00897B)
+
+        fun newUid(): String = UUID.randomUUID().toString().replace("-", "")
+
+        /** Same merchant, or one name contains the other ("Swiggy" / "Swiggy Instamart"). */
+        fun sameMerchant(a: String, b: String) =
+            a.isNotEmpty() && b.isNotEmpty() && (a == b || (minOf(a.length, b.length) >= 4 && (a.contains(b) || b.contains(a))))
+
+        fun merchantKey(m: String) = m.lowercase().replace(Regex("[^a-z0-9]"), "").take(24)
+
+        fun nextDue(epochDay: Long, f: Frequency): Long {
+            val d = LocalDate.ofEpochDay(epochDay)
+            return when (f) {
+                Frequency.ONCE -> d
+                Frequency.WEEKLY -> d.plusWeeks(1)
+                Frequency.MONTHLY -> d.plusMonths(1)
+                Frequency.QUARTERLY -> d.plusMonths(3)
+                Frequency.HALF_YEARLY -> d.plusMonths(6)
+                Frequency.YEARLY -> d.plusYears(1)
+            }.toEpochDay()
+        }
+    }
+}
+
+/** Money received that an SMS reported: either still waiting in Detected ([pending]) or already added as income ([recorded]). */
+data class SmsCredit(
+    val amount: Double, val timestamp: Long, val merchant: String, val accountId: Long?,
+    val pending: PendingSms? = null, val recorded: Txn? = null,
+)

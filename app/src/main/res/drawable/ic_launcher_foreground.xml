@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- wallet body -->
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M34,40h40a4,4 0 0 1 4,4v24a4,4 0 0 1 -4,4h-40a4,4 0 0 1 -4,-4v-24a4,4 0 0 1 4,-4z" />
+    <!-- clasp -->
+    <path android:fillColor="#FFF2B33D"
+        android:pathData="M60,50h18v12h-18a6,6 0 0 1 0,-12z" />
+    <path android:fillColor="#FF1E6B52"
+        android:pathData="M62,56m-2.5,0a2.5,2.5 0 1 0 5,0a2.5,2.5 0 1 0 -5,0" />
+    <!-- rupee stroke -->
+    <path android:fillColor="#FF1E6B52"
+        android:pathData="M38,47h16v2.5h-5.2c0.9,0.9 1.5,2 1.7,3.2h3.5v2.5h-3.5c-0.5,3 -3,5.2 -6.3,5.4l6.6,6.4h-3.6l-6.3,-6.2v-2.4h2c2,0 3.6,-1.3 4,-3.2h-6v-2.5h5.8c-0.6,-1.4 -2,-2.3 -3.8,-2.3h-2z" />
+</vector>

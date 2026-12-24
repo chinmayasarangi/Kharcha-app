@@ -1,0 +1,341 @@
+package com.kharcha.app.sms
+
+import android.content.Context
+import android.net.Uri
+import android.provider.Telephony
+import com.kharcha.app.KharchaApp
+import com.kharcha.app.data.PendingStatus
+import com.kharcha.app.data.APP_PREFIX
+import com.kharcha.app.alerts.PaymentApps
+import com.kharcha.app.alerts.AppKind
+import com.kharcha.app.alerts.AlertText
+import com.kharcha.app.data.Account
+import com.kharcha.app.data.Pots
+import com.kharcha.app.data.Reconcile
+import com.kharcha.app.data.AccountType
+import com.kharcha.app.data.Cards
+import com.kharcha.app.data.Category
+import com.kharcha.app.data.MerchantRule
+import com.kharcha.app.data.PendingSms
+import com.kharcha.app.data.Repository
+import com.kharcha.app.data.Seed
+import com.kharcha.app.data.TxnType
+import com.kharcha.app.work.Notifier
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Default merchant keyword -> (category, sub-category) guesses, using the default category names. */
+object CategoryGuesser {
+    private val keywords: List<Pair<List<String>, Pair<String, String?>>> = listOf(
+        listOf("swiggy", "zomato", "eternal", "eatsure", "dominos", "pizza", "kfc", "mcdonald", "burger", "restaurant", "cafe",
+            "canteen", "tiffin", "dosa", "sweets", "bakery", "juice", "lassi", "momo", "eazydiner", "smoor") to ("Grocery/Food" to "Food Ordering"),
+        listOf("bigbasket", "blinkit", "blinkmerce", "zepto", "instamart", "dmart", "d-mart", "grofers", "jiomart", "more retail",
+            "reliance fresh", "star market", "grocery", "supermarket", "fruit", "vegetable", "fish", "nonveg", "chicken", "dairy") to ("Grocery/Food" to "Monthly Grocery"),
+        listOf("petrol", "fuel", "hpcl", "hp pay", "iocl", "bpcl", "indianoil", "indian oil", "shell", "bharat petroleum",
+            "filling station", "petroleum") to ("Transportation" to "Car & Bike Petrol"),
+        listOf("uber", "olacabs", "ola cabs", "rapido", "metro", "fastag", "toll", "parking") to ("Transportation" to "Extra"),
+        listOf("amazon", "flipkart", "myntra", "ajio", "nykaa", "meesho", "tata cliq", "croma", "decathlon") to ("Wants & Sinking Fund" to "Shopping"),
+        listOf("netflix", "hotstar", "primevideo", "prime video", "spotify", "youtube", "sonyliv", "zee5", "jiocinema", "times prime") to ("Wants & Sinking Fund" to "OTT"),
+        listOf("claude", "anthropic", "openai", "chatgpt") to ("Studies" to "Studies"),
+        listOf("airtel", "jio", "vodafone", "vi recharge", "bsnl", "recharge") to ("Wants & Sinking Fund" to "Mobile Recharge"),
+        listOf("bookmyshow", "book my sho", "pvr", "inox", "cinema") to ("Wants & Sinking Fund" to "Entertainment"),
+        listOf("indane", "hp gas", "bharatgas", "gas") to ("Wants & Sinking Fund" to "Gas Bill"),
+        listOf("bescom", "electricity", "tneb", "msedcl", "tata power", "adani elec", "power") to ("Electricity" to "Electricity Bill"),
+        listOf("apollo", "pharmacy", "pharmeasy", "medplus", "1mg", "netmeds", "hospital", "clinic", "diagnostic", "practo",
+            "chemist", "medical", "healthcare", "health labs", "pathlab", "dental", "derma") to ("Medical Expenses" to "Consultation"),
+        listOf("makemytrip", "irctc", "indigo", "goibibo", "agoda", "airbnb", "cleartrip", "yatra", "oyo", "akasa", "air india",
+            "vistara", "redbus", "confirmtkt", "confirm tkt", "flight") to ("Travel" to "Travel"),
+        listOf("cult", "gym", "cricket", "sports") to ("Cricket&Gym" to "Cult/gym"),
+        listOf("salon", "parlour", "parlor", "urban company") to ("Parlor/Salon" to null),
+        listOf("school", "fees", "tuition", "grayquest", "educational") to ("School Expenses" to "School Fees"),
+        listOf("udemy", "coursera", "byju", "unacademy", "books") to ("Studies" to "Studies"),
+        listOf("licindia", "lic of india", "licnew", "insurance", "insu", "godigit", "policy", "policybazaar") to ("Investments & Insurance" to "Life Insurance"),
+        listOf("mutual fund", " sip ", "zerodha", "groww", "ppf", "bse clearing", "nse clearing", "indian clearing") to ("Investments & Insurance" to "MF & PPF"),
+        listOf("maintenance", "maintainance", "society", "mygate", "nobroker") to ("Maintenance" to "Maintain/Electricity"),
+        listOf("broadband", "act fibernet", "dth", "tata play", "bill") to ("Bills/Recharges" to "Bills"),
+        listOf("newspaper", "news paper") to ("Subscriptions" to "News Paper etc."),
+        listOf("salary", "sal ") to ("Salary" to null),
+        listOf("interest") to ("Interest" to null),
+        listOf("refund", "cashback", "reversal") to ("Refund & Cashback" to null),
+    )
+
+    fun guess(
+        merchant: String, body: String, type: TxnType,
+        categories: List<Category>, rules: List<MerchantRule>,
+    ): Pair<Long?, Long?> {
+        val key = Repository.merchantKey(merchant)
+        if (key.isNotEmpty()) {
+            val valid = rules.filter { r -> categories.any { c -> c.id == r.categoryId } }
+            // Exact merchant first; otherwise a close name ("Swiggy" vs "Swiggy Instamart"), preferring the longest overlap.
+            val hit = valid.firstOrNull { it.merchantKey == key }
+                ?: valid.filter { Repository.sameMerchant(it.merchantKey, key) }
+                    .maxByOrNull { minOf(it.merchantKey.length, key.length) }
+            if (hit != null) return hit.categoryId to hit.subCategoryId
+        }
+        // Known businesses (named in the built-in directory), then generic keywords.
+        MerchantDirectory.find(merchant)?.let { vendor ->
+            val parent = categories.firstOrNull { it.parentId == null && it.name.equals(vendor.category, true) && it.type == type }
+            if (parent != null) {
+                val sub = vendor.sub?.let { s -> categories.firstOrNull { it.parentId == parent.id && it.name.equals(s, true) } }
+                return parent.id to sub?.id
+            }
+        }
+        val hay = (merchant + " " + body).lowercase()
+        for ((words, target) in keywords) {
+            if (words.any { hay.contains(it) }) {
+                val parent = categories.firstOrNull { it.parentId == null && it.name.equals(target.first, true) && it.type == type }
+                    ?: continue
+                val subs = categories.filter { it.parentId == parent.id }
+                val sub = if (target.second == null) subs.singleOrNull() else subs.firstOrNull { it.name.equals(target.second, true) }
+                return parent.id to sub?.id
+            }
+        }
+        return null to null
+    }
+}
+
+object SmsProcessor {
+
+    val bankHints = mapOf(
+        "HDFC" to "HDFC", "AXIS" to "AXIS", "ICICI" to "ICICI", "SBI" to "SBI", "KOTAK" to "KOTAK", "HSBC" to "HSBC",
+        "INDUS" to "INDUSIND", "IDFC" to "IDFC", "YES" to "YES", "BOB" to "BOB", "BARODA" to "BOB", "CITI" to "CITI",
+        "AMEX" to "AMEX", "AUBANK" to "AU", "JUPITER" to "JUPITER", "ONECARD" to "ONECARD",
+    )
+
+    fun matchAccount(sender: String, body: String, last4: String, accounts: List<Account>): Long? {
+        val live = accounts.filter { !it.archived }
+        if (last4.isNotEmpty()) live.firstOrNull { it.last4.isNotEmpty() && it.last4.endsWith(last4.takeLast(4)) }?.let { return it.id }
+        val s = (sender + " " + body).uppercase()
+        val isCard = body.contains("card", ignoreCase = true) && !body.contains("debit card", ignoreCase = true)
+        val bank = bankHints.entries.firstOrNull { s.contains(it.key) }?.value ?: return null
+        val candidates = live.filter { it.name.uppercase().replace(" ", "").contains(bank) }
+        return (if (isCard) candidates.firstOrNull { it.type == AccountType.CREDIT_CARD } else candidates.firstOrNull { it.type == AccountType.BANK })
+            ?.id ?: candidates.firstOrNull()?.id
+    }
+
+    private fun hintsIn(text: String): List<String> {
+        val s = text.uppercase()
+        return bankHints.entries.filter { s.contains(it.key) }.map { it.value }.distinct()
+    }
+
+    private fun named(a: Account, bank: String) = a.name.uppercase().replace(" ", "").contains(bank)
+
+    /** The credit card an SMS is about: by its last 4 digits, else by the bank named next to "card". */
+    fun matchCard(sender: String, body: String, cardLast4: String, accounts: List<Account>): Long? {
+        val cards = accounts.filter { !it.archived && it.type == AccountType.CREDIT_CARD }
+        if (cardLast4.isNotEmpty()) cards.firstOrNull { it.last4.isNotEmpty() && it.last4.endsWith(cardLast4) }?.let { return it.id }
+        val at = body.indexOf("card", ignoreCase = true)
+        val near = if (at >= 0) body.substring(maxOf(0, at - 40), minOf(body.length, at + 10)) else ""
+        for (text in listOf(near, sender, body)) {
+            for (bank in hintsIn(text)) cards.firstOrNull { named(it, bank) }?.let { return it.id }
+        }
+        return null
+    }
+
+    /** The bank account a card bill was paid from: by its last 4 digits, else by the sending bank. */
+    fun matchBank(sender: String, accountLast4: String, accounts: List<Account>): Long? {
+        val banks = accounts.filter { !it.archived && it.type != AccountType.CREDIT_CARD }
+        if (accountLast4.isNotEmpty()) banks.firstOrNull { it.last4.isNotEmpty() && it.last4.endsWith(accountLast4) }?.let { return it.id }
+        for (bank in hintsIn(sender)) banks.firstOrNull { it.type == AccountType.BANK && named(it, bank) }?.let { return it.id }
+        return null
+    }
+
+    /**
+     * SMS are handled one at a time: the live receiver and an inbox scan can see the same messages at once, and
+     * matching a card payment to its other half must not race.
+     */
+    private val lock = Mutex()
+
+    /** Parse one SMS and store it as a detected transaction (or add it directly when auto-add is on). Returns true if new. */
+    suspend fun process(context: Context, sender: String, body: String, timestamp: Long, notify: Boolean): Boolean {
+        if (!SmsParser.isLikelyBankSender(sender)) return false
+        val parsed = SmsParser.parse(body) ?: return false
+        return lock.withLock {
+            if ((context.applicationContext as KharchaApp).repo.seenSms(sender, body, timestamp)) false
+            else record(context, sender, body, timestamp, notify, parsed, "${timestamp / 60000}|${parsed.amount}|${body.hashCode()}")
+        }
+    }
+
+    /** A second copy of a notification this soon after the first is the app refreshing it, not another payment. */
+    private const val REPOST_WINDOW = 60_000L
+
+    /** The same for a notification from [pkg]: [key] and [timestamp] tell two alike ones apart. */
+    suspend fun processNotification(context: Context, pkg: String, key: String, title: String, text: String, timestamp: Long, notify: Boolean): Boolean {
+        val app = context.applicationContext as KharchaApp
+        val source = PaymentApps.find(pkg)
+        val kind = source?.kind ?: AppKind.BANK
+        val alert = AlertText.read(kind, title, text) ?: return false
+        val label = source?.label ?: pkg.substringAfterLast('.')
+        val sender = alert.sender?.let { "$label · ${it.take(60)}" } ?: label
+        return lock.withLock {
+            // Not the text: apps add things like "tap to rate" to the same notification later.
+            val print = "$APP_PREFIX$pkg|$timestamp|${key.hashCode()}|${alert.parsed.amount}|${alert.parsed.type}"
+            if (app.db.pending().byFingerprint(print) != null ||
+                app.db.pending().countSame(sender, alert.text, timestamp - REPOST_WINDOW, timestamp + REPOST_WINDOW) > 0) return@withLock false
+            // Anyone can send an email that looks like a bank's, and its notification doesn't prove who did. So it is only
+            // recorded by itself when it names one of the user's own accounts; otherwise it waits for their OK.
+            val number = alert.parsed.last4.ifEmpty { alert.parsed.cardLast4 }
+            val trusted = kind != AppKind.MAIL || (number.length >= 3 && app.db.accounts().all().any { it.last4.isNotEmpty() && it.last4.endsWith(number) })
+            record(context, sender, alert.text, timestamp, notify, alert.parsed, print, trusted, bankFromText = kind != AppKind.UPI)
+        }
+    }
+
+    /** Remembers the bank's own balance from this SMS, to check the app's figure against it (see [Reconcile]). */
+    private fun noteBalance(app: KharchaApp, body: String, timestamp: Long, accountId: Long?, accounts: List<Account>) {
+        val bal = SmsParser.balance(body) ?: return
+        val a = accounts.firstOrNull { it.id == accountId } ?: return
+        if (a.type == AccountType.CREDIT_CARD) return
+        app.bankBalances.note(Reconcile.root(a, accounts).uid, bal, timestamp)
+    }
+
+    /** [trusted]: may be added without asking. [bankFromText]: false for UPI apps, where "Bobby" is a person and not the BOB bank. */
+    private suspend fun record(
+        context: Context, sender: String, body: String, timestamp: Long, notify: Boolean, parsed: ParsedSms, fingerprint: String,
+        trusted: Boolean = true, bankFromText: Boolean = true,
+    ): Boolean {
+        val app = context.applicationContext as KharchaApp
+        val repo = app.repo
+        val accounts = repo.db.accounts().all()
+        val categories = repo.db.categories().all()
+        // The user's own name for this merchant (or the built-in vendor name) is shown; the SMS's own name is kept as the code.
+        val shown = repo.nameFor(parsed.merchant)
+        val rules = repo.rules()
+        val (cat, sub) = CategoryGuesser.guess(shown, body, parsed.type, categories, rules)
+            .takeIf { it.first != null } ?: CategoryGuesser.guess(parsed.merchant, body, parsed.type, categories, rules)
+        // The payment may be known already: the same one by SMS and by notification, or from the bank and the UPI app.
+        val seen = PendingSms(
+            fingerprint = fingerprint, sender = sender, body = body, timestamp = timestamp,
+            // A refund is kept as a negative expense, so it comes off the same category's spending.
+            amount = if (parsed.kind == SmsKind.REFUND) -parsed.amount else parsed.amount, type = parsed.type,
+            merchant = shown, rawMerchant = parsed.merchant, last4 = parsed.last4, accountId = null, categoryId = cat, subCategoryId = sub,
+        )
+        val matched = if (bankFromText || parsed.last4.isNotEmpty()) matchAccount(if (bankFromText) sender else "", if (bankFromText) body else "", parsed.last4, accounts) else null
+        // A bank SMS names the real account; if the match is a pot, work from its main account.
+        val mainId = matched?.let { id -> accounts.firstOrNull { it.id == id }?.let { Reconcile.root(it, accounts).id } }
+        val accountId = mainId?.let { Pots.route(it, cat, accounts, categories) }
+        val autoAdd = app.prefs.current.autoAddSms && trusted
+        if (repo.mergeIfRepeated(seen, accountId)) {
+            noteBalance(app, body, timestamp, matched, accounts)
+            // An SMS that confirms a payment still waiting for the user's OK settles it.
+            val waiting = app.db.pending().byFingerprint(fingerprint)?.takeIf { it.status == PendingStatus.PENDING }
+            if (waiting != null && autoAdd) repo.defaultAccountId()?.let { repo.acceptPending(waiting, it) }
+            return false
+        }
+        if (parsed.kind == SmsKind.CARD_PAYMENT) {
+            val card = matchCard(sender, body, parsed.cardLast4, accounts)
+            val from = if (parsed.fromBank) matchBank(sender, parsed.last4, accounts) else null
+            noteBalance(app, body, timestamp, from, accounts)
+            return recordCardPayment(context, sender, body, timestamp, notify, parsed, fingerprint, accounts, card, from, autoAdd)
+        }
+        billPayment(sender, body, timestamp, parsed, accounts, repo)?.let { m ->
+            return recordCardPayment(context, sender, body, timestamp, notify, parsed, fingerprint, accounts, m.card, m.from, autoAdd)
+        }
+        noteBalance(app, body, timestamp, matched, accounts)
+        val pending = seen.copy(accountId = accountId)
+        val id = repo.addPending(pending)
+        if (id <= 0) return false
+        if (autoAdd) {
+            val fallback = repo.defaultAccountId() ?: return true
+            repo.acceptPending(pending.copy(id = id), fallback)
+            if (notify) Notifier.smsAdded(context, pending)
+            runCatching { com.kharcha.app.work.BudgetAlerts.check(app) }
+        } else if (notify) {
+            Notifier.smsDetected(context, pending)
+        }
+        return true
+    }
+
+    private suspend fun recordCardPayment(
+        context: Context, sender: String, body: String, timestamp: Long, notify: Boolean, parsed: ParsedSms,
+        fingerprint: String, accounts: List<Account>, card: Long?, from: Long?, autoAdd: Boolean,
+    ): Boolean {
+        val app = context.applicationContext as KharchaApp
+        val repo = app.repo
+        val p = PendingSms(
+            fingerprint = fingerprint, sender = sender, body = body, timestamp = timestamp, amount = parsed.amount,
+            type = TxnType.TRANSFER, merchant = card?.let { c -> accounts.firstOrNull { it.id == c }?.name?.let { "$it bill" } } ?: "Credit card bill",
+            last4 = parsed.last4.ifEmpty { parsed.cardLast4 }, accountId = from, categoryId = null, subCategoryId = null,
+            toAccountId = card,
+        )
+        val r = repo.addCardPayment(p)
+        if (r.pendingId <= 0) return false
+        val held = repo.getPending(r.pendingId) ?: return r.isNew
+        // Added as soon as the card is known. Paid from the default account until the bank's own SMS says which.
+        val fallback = held.accountId ?: repo.defaultAccountId()
+        if (autoAdd && held.toAccountId != null && fallback != null && repo.acceptPending(held, fallback)) {
+            if (notify) Notifier.smsAdded(context, held)
+        } else if (notify && r.isNew) {
+            Notifier.smsDetected(context, held)
+        }
+        return r.isNew
+    }
+
+    /** A bill payment recognised by its amount: the [card] it paid, and the bank it came [from] if known. */
+    data class BillMatch(val card: Long, val from: Long?)
+
+    /**
+     * An SMS with no "payment" wording that is still a card bill payment, because its amount is what a card owes:
+     *  - money credited to a credit card (that card's bill, or the one card whose bill it matches);
+     *  - money debited from a bank account matching exactly one card's bill (a purchase costing exactly the bill
+     *    is rare; the user can change it if so).
+     */
+    suspend fun billPayment(sender: String, body: String, timestamp: Long, parsed: ParsedSms, accounts: List<Account>, repo: Repository): BillMatch? {
+        if (parsed.kind != SmsKind.NORMAL || accounts.none { it.type == AccountType.CREDIT_CARD && !it.archived }) return null
+        val day = java.time.Instant.ofEpochMilli(timestamp).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val aboutCard = parsed.cardLast4.isNotEmpty() ||
+            (cardWord.containsMatchIn(body) && !body.contains("debit card", ignoreCase = true))
+        return when (parsed.type) {
+            TxnType.INCOME -> {
+                if (!aboutCard) return null
+                val named = matchCard(sender, body, parsed.cardLast4, accounts)
+                val g = Cards.billMatching(parsed.amount, accounts, repo.txnsBefore(timestamp), day, among = named) ?: return null
+                BillMatch(named ?: g.main.id, from = null)
+            }
+            TxnType.EXPENSE -> {
+                val bank = matchAccount(sender, body, parsed.last4, accounts)
+                    ?.takeIf { id -> accounts.firstOrNull { it.id == id }?.type != AccountType.CREDIT_CARD }
+                // Paid to a card by its number: "NEFT ... to A/c ***2222", where 2222 is one of the user's cards.
+                // (Only from a bank account: a card's own purchase SMS also shows that card's number.)
+                if (bank != null) cardNamedIn(body, parsed.last4, accounts)?.let { return BillMatch(it, from = bank) }
+                if (aboutCard || bank == null) return null
+                val g = Cards.billMatching(parsed.amount, accounts, repo.txnsBefore(timestamp), day) ?: return null
+                BillMatch(g.main.id, from = bank)
+            }
+            else -> null
+        }
+    }
+
+    /** One of the user's credit cards whose number a debit SMS names (other than the debited account's). */
+    fun cardNamedIn(body: String, debitedLast4: String, accounts: List<Account>): Long? {
+        val numbers = maskedNumber.findAll(body).map { it.groupValues[1].takeLast(4) }.filter { it != debitedLast4.takeLast(4) }.toSet()
+        if (numbers.isEmpty()) return null
+        return accounts.filter { !it.archived && it.type == AccountType.CREDIT_CARD && it.last4.length >= 4 && it.last4.takeLast(4) in numbers }
+            .singleOrNull()?.id
+    }
+
+    /** "XX2222", "***2222", "x2222", "ending 2222". */
+    private val maskedNumber = Regex("""(?i)(?:[x*]{1,}\s*|ending\s+(?:with\s+|in\s+)?)(\d{4,6})\b""")
+
+    private val cardWord = Regex("""(?i)(credit\s*card|\bcard\b|\bcc\b)""")
+
+    /** Scan the SMS inbox for the last [days] days. Returns number of new transactions found. */
+    suspend fun scanInbox(context: Context, days: Int): Int {
+        val since = System.currentTimeMillis() - days * 24L * 3600 * 1000
+        var found = 0
+        val cursor = context.contentResolver.query(
+            Uri.parse("content://sms/inbox"),
+            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
+            "${Telephony.Sms.DATE} >= ?", arrayOf(since.toString()), "${Telephony.Sms.DATE} DESC"
+        ) ?: return 0
+        cursor.use {
+            while (it.moveToNext()) {
+                val addr = it.getString(0) ?: continue
+                val body = it.getString(1) ?: continue
+                val date = it.getLong(2)
+                // One unreadable message must not stop the scan.
+                if (runCatching { process(context, addr, body, date, notify = false) }.getOrElse { e -> com.kharcha.app.util.SafeLog.w("SMS skipped", e); false }) found++
+            }
+        }
+        return found
+    }
+}

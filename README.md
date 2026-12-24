@@ -1,0 +1,238 @@
+# Kharcha: Android expense tracker
+
+A personal money manager for Android (Kotlin + Jetpack Compose + Room), modeled on the Axio / Walnut style of tracking.
+Starting categories and accounts are a neutral sample; everything can be edited in the app (see **Your own defaults**).
+
+## Features
+
+| Area | What it does |
+|---|---|
+| **Transactions** | Expense, income and transfer entries with category, sub-category, account, date/time, merchant, note and tags. Grouped by day, with type filters. |
+| **SMS auto-tracking** | Reads bank, card and UPI alerts, both as they arrive and by scanning the inbox. Pulls out the amount, debit or credit, merchant and the last 4 digits of the account, then matches the account and guesses the category. It learns from your corrections, so the next payment to the same merchant is categorised for you. You can review each one or have them added automatically. |
+| **Payment notifications** | Records payments from the notifications of UPI apps (Google Pay, PhonePe, Paytm, BHIM, CRED…), bank apps and bank emails, for payments the bank sends no SMS about. See below. |
+| **Budgets** | Monthly budget per category. Overall progress, money left and a per-day allowance. Sections for Needs, Wants and Savings. |
+| **Insights** | Donut chart by category, the 50/30/20 check (Needs ≤ 50%, Wants ≤ 30%, Savings ≥ 20% of income), daily spending, a 6-month spend and income trend against budget, top merchants, and spending by account. |
+| **Accounts** | Bank accounts, credit cards, cash and wallets (Food Coupon), with live balances. Shows net worth, card dues, credit limit used and the card due day. |
+| **Bills & scheduled** | Recurring bills and transfers (weekly to yearly) with reminders. "Auto-record" books them on the due date. One tap adds a monthly plan. |
+| **Search** | Search by merchant, note, tag, amount, category or account, with filters. |
+| **Data** | Export to CSV for Excel or Sheets, and JSON backup and restore through the system file picker (works with Google Drive). |
+| **Google Drive sync** | Keeps two (or more) phones in step through a private folder in your own Google Drive. See below. |
+| **Household** | Share the books with a partner. Each transaction records who paid. Home, Insights, Budgets and Search get a **Together / Me / Partner** switch, Insights shows who spent what, and you can pick "Paid by" when adding. |
+| **Other** | Fingerprint, face or screen-lock app lock. Light, dark or system theme. The budget month can start on your salary day. You can change the currency symbol. |
+
+## Look and feel
+
+The app follows iPhone design: Apple system colours, large titles that shrink as you scroll, "‹ Back" buttons, an iOS tab bar, segmented controls, iOS switches and alerts, and Settings-style grouped lists. Add buttons (+) sit in the top bar instead of floating. Light, Dark and Black themes all use the iOS palette. The text uses the phone's own font at iOS sizes (Apple's San Francisco font cannot be bundled), and blur effects are left out to save battery. The shared pieces are in `ui/ios/Ios.kt` and `ui/theme/Theme.kt`.
+
+## Credit cards
+
+- **Bill payments are transfers.** Paying a card bill moves money from your bank to the card; it is not spending (that was counted when you used the card) and not income. From SMS, the bank's "debited ... towards credit card" message and the card's "payment received" message are recognised and merged into one transfer, also when paid through CRED. A payment you already entered yourself is not added again.
+- **Statements.** Set a card's statement day and due day (Accounts → card → edit). The card page shows the last bill, how much of it is paid, what is left and by when, and what has been spent towards the next bill. "Pay bill" opens a transfer with the amount filled in.
+- **Reminders.** With bill reminders on, you get a notification from 3 days before a card's due date while some of the bill is unpaid.
+- **Refunds** take the money off the purchase's category (and your budget) instead of counting as income. They come from SMS automatically, or switch on "Refund" when adding an expense. Cashback still counts as income.
+- **Cards that share one bill** (an add-on card, or cards on a shared limit): edit the add-on card and choose the main card under "Shares one bill & limit with". They then show as one bill with one limit, and each card's share is listed under it. SMS from either card are matched by their last 4 digits.
+
+## Reimbursements
+
+When money comes back for something you paid (an office claim, a friend's share of dinner), record it against that expense instead of as income:
+
+- Open the expense, then tap **Add reimbursement**. It lists money-received SMS since the expense, both those waiting in Detected and those already added as income, plus **Enter manually**. Picking an SMS fills the form from it. An SMS already added as income becomes the reimbursement, so it isn't counted twice.
+- You can also add Income and choose **Pays back an expense?**. A detected credit SMS has a **Reimbursement?** button.
+- Only the part not paid back counts as spending. A ₹5,000 trip with ₹4,000 reimbursed shows as ₹1,000 in Travel, budgets and Home, and income is unchanged.
+- Lists show the expense and its reimbursements as **one row** at the amount you really spent (−₹1,000, "₹4,000 reimbursed"). Tap it to see each repayment. The repayment keeps a row of its own only where its expense isn't listed: on the page of the account the money went into, or in a later month.
+- You can't pay back more than was spent. A reimbursement follows its expense's category and owner. Deleting the expense deletes its reimbursements too.
+- Stored as an expense with a negative amount, linked by `reimburses` (the expense's uid), so every total nets out without special cases. It syncs like any other transaction.
+
+## Reliability
+
+- **SMS:** a message that comes in live and is later found by *Scan inbox* is recognised as the same one (same sender and text within 6 hours), even though the two report different times. Processing is serialised, so the bank's and the card's message for one bill payment merge reliably. One bad message can't crash the app.
+- **Scheduled payments:** each due payment has a fixed id (`bill:<uid>:<day>`), so overlapping background runs record it once. Failed runs are retried by WorkManager.
+- **Writes:** every multi-step change runs in one database transaction (a reimbursement with its SMS status, a scheduled payment with its next date, a category with its sub-categories). Screens go through `Repository` and never touch the database directly.
+
+## Your own defaults
+
+A new install starts with the sample in `data/Seed.kt`. To start with your own categories, budgets, accounts, monthly plan and local shops, put them in
+`private/assets/my-defaults.json` before building (the format is in `data/Defaults.kt`). The `private/` folder is ignored by git, so it is never published.
+`-PsampleDefaults` builds without it.
+
+## Build
+
+You need JDK 17 and the Android SDK (the SDK path is set in `local.properties`).
+
+```powershell
+.\gradlew.bat assembleDebug
+```
+
+The APK is written to `app\build\outputs\apk\debug\app-debug.apk`. To install it on a phone connected with USB debugging on:
+
+```powershell
+D:\Android\sdk\platform-tools\adb.exe install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+`.\gradlew.bat assembleRelease` builds a smaller, minified APK. It is signed with the debug key.
+
+> The app reads SMS, which Google Play allows only for default SMS apps. Sideload the APK; don't publish it to Play.
+
+## Google Drive sync (two phones)
+
+Each phone keeps its own full copy of the data and merges changes through a shared folder (see Household below) or, alternatively, a hidden app folder in your Google Drive
+(scope `drive.appdata`; the app can't see any of your other Drive files). Each phone writes only its own file, so two
+phones syncing at the same moment can't overwrite each other.
+
+- **When it syncs:** about 30 seconds after an edit, whenever the app is opened, and every ~6 hours in the background (only with network and a non-low battery).
+- **Conflicts:** per record, the most recent edit wins. Deletions sync, and an edit made after a deletion brings the record back.
+- **Defaults merge, not duplicate:** both phones create the same default categories and accounts with identical IDs.
+- **SMS:** only the phone with the SIM sees the SMS. Detected transactions reach the other phone through sync.
+
+### Sharing with a partner (Household): shared folder, two Google accounts
+
+No Google Cloud setup and no shared login needed:
+
+1. In the Google Drive app create a folder (e.g. "Kharcha") and share it with your partner as an **Editor**.
+2. Partner: open the shared folder in Drive and choose **Add shortcut to Drive** so it shows up under My Drive.
+3. Your phone: **More -> Sync between phones**, enter your name, tap **Use a shared folder** and pick that folder.
+   The first phone in an empty folder starts the household.
+4. Partner's phone: the same steps. It doesn't sync yet; it leaves a join request in the folder and shows
+   "Waiting for approval".
+5. Your phone shows "<name> wants to join" (on Home, in Sync between phones, and as a notification). Tap **Approve**.
+   Their phone connects within seconds while its Sync screen is open, otherwise at its next sync.
+
+Until approved, the new phone sees none of the household's entries and shares none of its own. Decline is final
+for that request (the phone can ask again). **Connected phones** lists everyone; **Remove** stops a lost phone
+getting new entries. Phones already syncing through a folder before this version stay connected without approval.
+
+This is a consent step between people who already share the folder; who can open the folder at all is decided by
+the folder's own sharing (Google Drive's share settings). There is no phone-number linking: that needs a server.
+
+Home, Insights and Budgets then get a **Together / Me / Partner** switch. Each phone writes only its own small file in the
+folder and merges the other's, so nothing is overwritten. Any folder works (Drive, a Syncthing folder, ...), because it
+uses Android's standard folder picker. New phone? Pick the same folder, then tap **This is me** next to your name.
+
+Not tested against a real Google Drive folder (only a local folder on an emulator). If the Drive folder doesn't show in the
+picker, step 2 is the usual cause. Drive can take a few seconds to push a change to the other phone.
+
+Limits: accounts, categories, budgets and bills are shared by both people. Only transactions have an owner, so budgets
+compare the combined or the selected person's spending against the same household budget.
+
+### Automatic categories
+
+Pick a category once for a merchant and Kharcha remembers it (also bank SMS already waiting for review from that
+merchant are updated, and what your partner picks reaches your phone by sync). Next time you type the same or a similar name
+(e.g. "Raju Kirana" then "Raju Kirana Store"), the category and sub-category fill in and show "auto". Choose another
+one and your choice wins and is remembered instead. Bank SMS and imports use the same memory.
+
+### Battery and memory
+
+Screens only observe the database while visible. Background sync is every ~6 hours and bill checks daily. Cards are flat (no shadows).
+**More → Theme → Black** turns OLED pixels off to save display power. The release build is minified with unused resources and languages removed.
+
+### Optional: one Google account instead of a shared folder (needs Google Cloud setup)
+
+Google only lets an app talk to Drive if the app is registered in a Google Cloud project. This takes about 10 minutes and is free.
+
+1. Go to <https://console.cloud.google.com> and create a project (e.g. "Kharcha").
+2. **APIs & Services → Library** → search **Google Drive API** → **Enable**.
+3. **APIs & Services → OAuth consent screen** (or "Google Auth Platform") → User type **External** → fill in the app name and your email.
+   - **Data access / Scopes** → add `.../auth/drive.appdata`.
+   - **Audience:** either add every Google account you'll use as a **test user**, or click **Publish app**. Test mode
+     makes Google ask you to sign in again every 7 days. `drive.appdata` is a non-sensitive scope, so publishing needs no Google review.
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID** → type **Android**:
+   - Package name: `com.kharcha.app`
+   - SHA-1 certificate fingerprint of the key this APK is signed with. Both the debug and release APKs from this project use
+     your debug keystore. Print its fingerprint with:
+
+     ```powershell
+     keytool -list -v -keystore $env:USERPROFILE\.android\debug.keystore -alias androiddebugkey -storepass android | Select-String SHA1
+     ```
+5. Install the APK on both phones (**the same APK file**, so both are signed with the same key), then on each:
+   **More → Google Drive sync → Connect Google Drive** and sign in with the same Google account.
+
+If **Connect** shows an error such as "DEVELOPER_ERROR" or "10", the package name or SHA-1 in step 4 doesn't match the APK you installed.
+
+Connect the phone that has your real data first; the second phone then merges with it.
+
+## Tests
+
+```powershell
+.\gradlew.bat testDebugUnitTest          # SMS parser and sync merge rules (JVM)
+.\gradlew.bat connectedDebugAndroidTest  # two simulated phones syncing through a fake Drive (needs an emulator/device)
+```
+
+## Vendors and categories from SMS
+
+- `sms/MerchantDirectory.kt` is a built-in list of common Indian vendors (food, groceries, fuel, travel, pharmacies, bills, shopping…) with a clean display name and a category, built from real spending history. A new SMS is named and categorised from it on any phone; "ETERNAL LIMITED" shows as "Zomato".
+- Order of precedence: your own corrections (learned merchant rules) → the vendor list → generic keywords.
+- Card payments are recognised by CRED / CCBP wording, by amount matching a card's bill, or by a debit naming a card's last four digits.
+- Money moved between your own accounts (a debit SMS and a credit SMS of the same amount within 2 hours, naming you or "self") is joined into one transfer, not spending plus income.
+
+## Budget alerts, split purchases, loans
+
+- **Budget alerts:** a notification when a category reaches 80% of its monthly budget and another when it goes over, once each per budget cycle. They follow every change to the cycle's transactions (SMS, hand-entered, or synced) and can be switched off in More → Budget alerts.
+- **Split across categories:** on an expense, "Split across categories" divides it into parts, each with its own category and amount; the parts must add up to the total. Each part is stored as its own expense sharing a split id, so budgets, reports and balances stay right. Lists show one row with the whole amount; a category's own screen shows only its part. "Remove split" turns it back into one purchase.
+- **Loans & EMIs (More → Loans & EMIs):** enter the amount, yearly interest, months and first due date; the EMI is calculated (or type the lender's figure). See what is left to repay, interest paid, and the full schedule. "Record EMI" books it as an expense from the chosen account. A bank SMS debit of the EMI amount (within a rupee) near the due date is linked to the loan automatically. Reminders go out before each due date. Loans sync between phones and are included in backups.
+
+## Pots (sub-accounts)
+
+For one bank account split into purposes (Study, Sinking fund…), open the pot account → edit → **Pot inside** and pick the main account. Pots are listed under it on Accounts, and the main account row shows the combined balance. Pick the categories whose spends should go to the pot: a bank SMS only names the main account, so an SMS expense in those categories is booked to the pot, and anything else stays in the main account. Money moves between a pot and its main account as an ordinary transfer. Pots sync and back up like other accounts.
+
+## Bank balance check
+
+When a bank SMS states a balance ("Avl bal Rs.12,345.67"), the app remembers the newest one for that account (on this phone only). The account page then shows "Bank balance check": what the bank said, what the app adds up to at that moment (the account plus its pots, ignoring later transactions), and the difference. "Match the bank" adjusts the account's opening balance by the difference. A difference usually means a missing transaction or a wrong opening balance, so look for a missing one first. Credit cards are not checked.
+
+**Group by bank:** accounts named "HDFC - Study", "HDFC - Extra" and so on can be put inside one "HDFC" account in one tap (a card at the top of Accounts offers it whenever two or more accounts share a bank prefix). Bank SMS are then matched to the bank account and routed to a pot by category.
+
+## Match accounts from SMS
+
+More → **Match accounts from SMS** reads your bank SMS (the last year, or an SMS backup file in the `{"listSms": [...]}` format) and lists the account and card numbers they mention: bank, account or card, last 4 digits, how many messages and the latest date. Each number gets a suggested app account (the bank's own account, most used number first); busy, recent card or account numbers with no matching account are suggested as new accounts. Choose, then Save: the account stores the last 4 digits and bank SMS are matched to it from then on. Nothing but the last 4 digits is kept, and the scan never leaves the phone.
+
+## Versions
+
+| Version | What changed |
+|---|---|
+| 1.0 | SMS tracking, budgets, pots, loans, sync |
+| 1.1 | Read bank emails through the Gmail API; duplicate handling; security hardening |
+| 1.2 | Gmail API reading removed. Payment notifications from UPI, bank and email apps instead: no Google setup, near-instant |
+
+Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git). All three versions use the same database format, so going back
+keeps the data. Android only lets a debuggable app be downgraded, so that takes two steps:
+
+```powershell
+adb install -r releases\1.2\kharcha-1.2-rollback-step.apk
+adb install -r -d releases\1.0\kharcha-1.0.apk
+```
+
+1.0 does not have the protections below. Turn off sync before going back: 1.0 would upload payments that were found only in notifications.
+
+## Payment notifications (1.2)
+
+From January 2027 banks need not send an SMS for payments of Rs 500 or less. **More -> Payment notifications -> Give notification access** lets the app
+record them from other apps' notifications. If Android greys the switch out (it does for apps installed from an APK file):
+phone **Settings -> Apps -> Kharcha -> ⋮ -> Allow restricted settings**, then try again.
+
+- **Which apps.** `alerts/PaymentApps.kt` lists known UPI, bank and email apps. Each can be switched off, and any other app can be added.
+- **What counts.** Only completed payments (`alerts/AlertText.kt`): not requests, dues, offers, cashback, failures or OTPs. A bank's alert must name an account or card, or carry a UPI reference.
+- **Emails** can be faked, and a notification doesn't prove who sent one. It is added by itself only if it names one of your accounts by its last digits; otherwise it waits under Detected.
+- **Limits.** A notification can be cut short before the amount, and one swiped away while the reader is stopped is lost. Many UPI apps notify only when you *receive* money;
+  payments you make then come from the bank's app or email. Wording differs between apps and changes over time, so check the first few.
+
+## Security and privacy
+
+- **Network.** `net/GoogleHttp.kt` is the only code that opens a connection: HTTPS, Google Drive's API only, no redirects, capped replies, and only if you turn on Drive sync.
+  A unit test fails if any other file does, or if the notification reader refers to network or sync code.
+- **Notifications.** Android's permission covers every app. The app checks which app a notification is from first and never looks inside one from an app that isn't ticked.
+  Only the text of a recognised payment is kept, on the phone.
+- **Sync.** Payments known only from notifications, and names, categories and rules learned from them, are left out of sync (`sync/HeldBack.kt`) unless
+  **Include in sync** is turned on. `AlertsStayHereTest` searches everything sync uploads for traces of them.
+- **On the phone.** No Android cloud backup or device copy, not debuggable, nothing personal in logs, details hidden on a private lock screen, its own notifications not copied to watches.
+- **Not encrypted by the app:** the database (it relies on Android's storage encryption and app sandbox), sync files in a shared folder, and backup/CSV files you save.
+- Signed with the building computer's debug key (`~/.android/debug.keystore`). Keep a copy: without it the app can't be updated without losing its data. A Play Store release needs its own key.
+
+## Duplicates
+
+- Same UPI reference, amount and direction: one payment, merged when it arrives. A reversal is never merged into the payment it undoes.
+- No reference: alerts from two different sources (SMS, or any one app) merge when the amount matches and they name the same account within an hour, the same shop within 15 minutes,
+  or come almost together. Each pairs with only one from any other source, so two equal payments stay two.
+- When the bank's SMS arrives after an app's notification, it becomes the main alert and corrects the account.
+- Anything less certain is recorded and listed under **More -> Duplicates** (and on Home) with **Keep both** / **Same, merge**.
+- A merged transaction shows every alert; **This is a different payment** undoes the merge.
+- The rules are in `data/Duplicates.kt`. Notes about merges stay on the phone.

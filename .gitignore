@@ -1,0 +1,14 @@
+.gradle/
+build/
+/local.properties
+.idea/
+*.iml
+captures/
+.kotlin/
+# The owner's own budgets, accounts and shops
+/private/
+# Built APKs and source archives contain them too
+/releases/
+*.apk
+*.jks
+*.keystore

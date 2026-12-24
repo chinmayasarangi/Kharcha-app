@@ -1,0 +1,102 @@
+package com.kharcha.app.sms
+
+import com.kharcha.app.data.Account
+import com.kharcha.app.data.AccountType
+import org.json.JSONObject
+
+/**
+ * Reads bank SMS and lists the account and card numbers they talk about, so the user can say which app account each
+ * one is (the app matches later SMS to accounts by those last 4 digits).
+ */
+object AccountScan {
+    class Msg(val sender: String, val body: String, val time: Long)
+
+    enum class Kind { ACCOUNT, CARD }
+
+    class Found(val bank: String, val kind: Kind, val last4: String, val count: Int, val last: Long, val debits: Int = 0) {
+        val key get() = "$bank|$kind|$last4"
+    }
+
+    /** The word right before a number says what it is: "A/c XX1234" is an account, "card ending 1234" a card. */
+    private val numberRx = Regex(
+        """(?i)(a/?c|acct|account|\bac|[a-z]*card)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[:\-]?\s*[x*.\s]*(\d{4,6})"""
+    )
+
+    private fun kindOf(body: String, last4: String): Kind {
+        val word = numberRx.findAll(body).firstOrNull { it.groupValues[2].takeLast(4) == last4 }?.groupValues?.get(1) ?: return Kind.ACCOUNT
+        return if (word.endsWith("card", ignoreCase = true)) Kind.CARD else Kind.ACCOUNT
+    }
+
+    /** The numbers seen in transaction SMS from banks, seen at least [minCount] times, most frequent first. */
+    fun scan(messages: Iterable<Msg>, minCount: Int = 5): List<Found> {
+        class Acc(var n: Int = 0, var last: Long = 0, var debits: Int = 0)
+        val seen = HashMap<Triple<String, Kind, String>, Acc>()
+        for (m in messages) {
+            if (!SmsParser.isLikelyBankSender(m.sender)) continue
+            val s = m.sender.uppercase().substringAfter('-')
+            val bank = SmsProcessor.bankHints.entries.firstOrNull { s.contains(it.key) }?.value ?: continue
+            val p = SmsParser.parse(m.body) ?: continue
+            val numbers = buildList {
+                if (p.kind == SmsKind.CARD_PAYMENT) {
+                    if (p.cardLast4.isNotEmpty()) add(Kind.CARD to p.cardLast4)
+                    if (p.last4.isNotEmpty()) add(Kind.ACCOUNT to p.last4)
+                } else if (p.last4.isNotEmpty()) {
+                    add(kindOf(m.body, p.last4) to p.last4)
+                }
+            }
+            for ((kind, last4) in numbers.filter { it.second.length == 4 }) {
+                val a = seen.getOrPut(Triple(bank, kind, last4)) { Acc() }
+                a.n++; a.last = maxOf(a.last, m.time)
+                // Only the user's own accounts and cards have money leaving them; other banks' numbers show up in credit alerts.
+                if (p.type == com.kharcha.app.data.TxnType.EXPENSE || p.kind == SmsKind.CARD_PAYMENT) a.debits++
+            }
+        }
+        return seen.filter { it.value.n >= minCount }
+            .map { (k, v) -> Found(k.first, k.second, k.third, v.n, v.last, v.debits) }
+            .sortedWith(compareBy<Found> { it.bank }.thenByDescending { it.count })
+    }
+
+    /** Numbers an account already carries are done; the rest are what is left to map. */
+    fun unmapped(found: List<Found>, accounts: List<Account>) = found.filter { f ->
+        accounts.none { !it.archived && it.last4.isNotEmpty() && it.last4.takeLast(4) == f.last4 }
+    }
+
+    fun typeFor(kind: Kind) = if (kind == Kind.CARD) AccountType.CREDIT_CARD else AccountType.BANK
+
+    /** An account that could be [f]: of the right kind, named for the bank, with no number yet (and not a pot). */
+    fun candidates(f: Found, accounts: List<Account>) = accounts.filter {
+        !it.archived && it.parentUid.isEmpty() && it.last4.isEmpty() &&
+            (if (f.kind == Kind.CARD) it.type == AccountType.CREDIT_CARD else it.type != AccountType.CREDIT_CARD && it.type != AccountType.CASH) &&
+            it.name.uppercase().replace(" ", "").contains(f.bank)
+    }
+
+    /** A first guess for each number: the bank's accounts in list order, the most used number first. Each account is used once. */
+    fun suggest(found: List<Found>, accounts: List<Account>, now: Long = System.currentTimeMillis()): Map<String, String> {
+        val taken = HashSet<String>(); val out = HashMap<String, String>()
+        for (f in found.sortedByDescending { it.count }) {
+            val a = candidates(f, accounts).firstOrNull { it.uid !in taken }
+            if (a != null) { taken += a.uid; out[f.key] = a.uid }
+            // A number that is busy and recent but fits no account is most likely a real one the app doesn't have yet.
+            else if (f.debits >= BUSY && now - f.last < RECENT_MS) out[f.key] = "NEW"
+        }
+        return out
+    }
+
+    private const val BUSY = 5
+    private const val RECENT_MS = 180L * 24 * 3600 * 1000
+
+    /** Messages from an SMS backup file ({"listSms":[{"adress","body","time","type"}]}); only received ones, newer than [since]. */
+    fun parseBackup(json: String, since: Long): List<Msg> {
+        val arr = JSONObject(json).optJSONArray("listSms") ?: return emptyList()
+        val out = ArrayList<Msg>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optInt("type", 1) != 1) continue
+            val time = o.optLong("time")
+            if (time < since) continue
+            val sender = o.optString("adress").ifEmpty { o.optString("address") }
+            out += Msg(sender, o.optString("body"), time)
+        }
+        return out
+    }
+}
