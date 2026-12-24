@@ -10,12 +10,16 @@ Starting categories and accounts are a neutral sample; everything can be edited 
 | **Transactions** | Expense, income and transfer entries with category, sub-category, account, date/time, merchant, note and tags. Grouped by day, with type filters. |
 | **SMS auto-tracking** | Reads bank, card and UPI alerts, both as they arrive and by scanning the inbox. Pulls out the amount, debit or credit, merchant and the last 4 digits of the account, then matches the account and guesses the category. It learns from your corrections, so the next payment to the same merchant is categorised for you. You can review each one or have them added automatically. |
 | **Payment notifications** | Records payments from the notifications of UPI apps (Google Pay, PhonePe, Paytm, BHIM, CRED…), bank apps and bank emails, for payments the bank sends no SMS about. See below. |
+| **Safe to spend & forecast** | What is free per day until salary day, a 35-day balance forecast, and a warning when an account will run short. See below. |
+| **Regular payments** | Finds subscriptions by itself; flags price rises, renewals and ones you may have forgotten. |
+| **Worth checking** | Double charges, unusually large payments, a first payment to someone new, refunds that never came. |
+| **Salary split** | When your salary arrives, suggests how much goes to each pot and account. |
 | **Budgets** | Monthly budget per category. Overall progress, money left and a per-day allowance. Sections for Needs, Wants and Savings. |
 | **Insights** | Donut chart by category, the 50/30/20 check (Needs ≤ 50%, Wants ≤ 30%, Savings ≥ 20% of income), daily spending, a 6-month spend and income trend against budget, top merchants, and spending by account. |
 | **Accounts** | Bank accounts, credit cards, cash and wallets (Food Coupon), with live balances. Shows net worth, card dues, credit limit used and the card due day. |
 | **Bills & scheduled** | Recurring bills and transfers (weekly to yearly) with reminders. "Auto-record" books them on the due date. One tap adds a monthly plan. |
 | **Search** | Search by merchant, note, tag, amount, category or account, with filters. |
-| **Data** | Export to CSV for Excel or Sheets, and JSON backup and restore through the system file picker (works with Google Drive). |
+| **Data** | Export to CSV for Excel or Sheets, and backup and restore (locked with a password) through the system file picker (works with Google Drive). |
 | **Google Drive sync** | Keeps two (or more) phones in step through a private folder in your own Google Drive. See below. |
 | **Household** | Share the books with a partner. Each transaction records who paid. Home, Insights, Budgets and Search get a **Together / Me / Partner** switch, Insights shows who spent what, and you can pick "Paid by" when adding. |
 | **Other** | Fingerprint, face or screen-lock app lock. Light, dark or system theme. The budget month can start on your salary day. You can change the currency symbol. |
@@ -192,9 +196,22 @@ More → **Match accounts from SMS** reads your bank SMS (the last year, or an S
 | 1.0 | SMS tracking, budgets, pots, loans, sync |
 | 1.1 | Read bank emails through the Gmail API; duplicate handling; security hardening |
 | 1.2 | Gmail API reading removed. Payment notifications from UPI, bank and email apps instead: no Google setup, near-instant |
+| 1.2.1 | An SMS up to 6 hours late is offered as a possible duplicate |
+| 1.3 | Safe to spend, forecast, regular payments, unusual payments, salary split. Encrypted database and backups |
 
-Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git). All three versions use the same database format, so going back
-keeps the data. Android only lets a debuggable app be downgraded, so that takes two steps:
+Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
+
+### Going back to an older version
+
+**From 1.3, never install an older version over it.** Older versions can't read the encrypted database, and Android would delete it. Instead:
+
+1. In 1.3: **More -> Back up -> Save without a password**. Older versions can't open a password-protected backup.
+2. Check that the file is there, then uninstall Kharcha.
+3. Install the older version and use **More -> Restore from backup**. Delete the unprotected file afterwards.
+4. If your own entries now show as "Partner", use **More -> Household -> This is me** next to your name. A fresh install counts as a new person until you do.
+
+The backup holds transactions, accounts, categories, bills, loans, rules and people, not app settings, the sync connection or alerts still waiting under Detected.
+Versions 1.0 to 1.2.1 share one database format, so going back among those keeps the data. Android only lets a debuggable app be downgraded, so it takes two steps:
 
 ```powershell
 adb install -r releases\1.2\kharcha-1.2-rollback-step.apk
@@ -202,6 +219,21 @@ adb install -r -d releases\1.0\kharcha-1.0.apk
 ```
 
 1.0 does not have the protections below. Turn off sync before going back: 1.0 would upload payments that were found only in notifications.
+
+## Safe to spend, forecast and checks (1.3)
+
+Everything here is worked out on the phone from what is already recorded (`money/`). Nothing is moved, paid or cancelled for you.
+
+- **Safe to spend** = counted accounts, minus bills, EMIs, card dues, regular payments and scheduled transfers due before salary day, divided by the days left. It uses the *lowest*
+  point on the way, so money due in later doesn't cover something due sooner, and an expected salary is never counted. Pots are left out except the everyday ones; choose the accounts under **Change**.
+  Salary day is a month after the last income in the *Salary* category; without one, the end of the budget month.
+- **Forecast**: 35 days per real bank account (with its pots), including usual everyday spending from the last 60 days. A notification comes only if planned payments alone cause a
+  shortfall within 7 days. It is an estimate, and only as right as your balances: an account below zero is left out until you correct it.
+- **Regular payments** need about three evenly spaced charges (weekly: four; half-yearly and yearly: two). The app can't see whether you use something, so after six months it asks.
+- **Worth checking**: the same amount at the same place within an hour; more than three times your usual top payment in a category; a first payment to a person (Rs 500+) or shop (Rs 2,000+).
+  For refunds, switch on **Waiting for a refund** on the expense.
+- **Salary split** uses your saved plan, else your scheduled transfers, else what you moved last month. You make the transfers in your bank's app.
+- Notifications are under **More -> Money alerts**. Dismissals, plans and choices stay on the phone, encrypted, and are part of a backup.
 
 ## Payment notifications (1.2)
 
@@ -224,7 +256,11 @@ phone **Settings -> Apps -> Kharcha -> ⋮ -> Allow restricted settings**, then 
 - **Sync.** Payments known only from notifications, and names, categories and rules learned from them, are left out of sync (`sync/HeldBack.kt`) unless
   **Include in sync** is turned on. `AlertsStayHereTest` searches everything sync uploads for traces of them.
 - **On the phone.** No Android cloud backup or device copy, not debuggable, nothing personal in logs, details hidden on a private lock screen, its own notifications not copied to watches.
-- **Not encrypted by the app:** the database (it relies on Android's storage encryption and app sandbox), sync files in a shared folder, and backup/CSV files you save.
+- **Database** (1.3): encrypted with SQLCipher (AES-256). The key is random and wrapped by a key in Android's Keystore that can't leave the phone (`security/Vault.kt`). An older
+  database is converted at the first start; the copy is checked before it replaces the original. A database that can't be opened is set aside, never deleted (`security/EncryptedDb.kt`).
+  If the phone loses its key, the data can only come back from a backup or sync, so keep a backup.
+- **Backups** (1.3): AES-256-GCM, with the key made from your password by PBKDF2 (600,000 rounds, `security/BackupCrypto.kt`). A forgotten password can't be recovered.
+- **Not encrypted by the app:** sync files in a shared folder, CSV exports, backups saved without a password, and the small notes about merged duplicates (amounts and times) and app settings.
 - Signed with the building computer's debug key (`~/.android/debug.keystore`). Keep a copy: without it the app can't be updated without losing its data. A Play Store release needs its own key.
 
 ## Duplicates

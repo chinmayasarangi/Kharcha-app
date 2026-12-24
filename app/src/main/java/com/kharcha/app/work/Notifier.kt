@@ -22,8 +22,9 @@ object Notifier {
     const val CH_SMS = "sms"
     const val CH_BILLS = "bills"
     const val CH_HOUSEHOLD = "household"
+    const val CH_MONEY = "money"
     const val EXTRA_ROUTE = "route"
-    private val routeRx = Regex("sync|detected|home|bills|(account|loan|category)/\\d{1,18}")
+    private val routeRx = Regex("sync|detected|home|bills|forecast|regular|checks|split|(account|loan|category)/\\d{1,18}")
 
     /** The screen a notification asked for. Other apps can start the app too, so only the routes used here are followed. */
     fun routeOf(intent: android.content.Intent?): String? =
@@ -40,6 +41,9 @@ object Notifier {
         )
         nm.createNotificationChannel(
             NotificationChannel(CH_HOUSEHOLD, "Household join requests", NotificationManager.IMPORTANCE_HIGH)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_MONEY, "Money alerts", NotificationManager.IMPORTANCE_DEFAULT)
         )
     }
 
@@ -136,6 +140,8 @@ object Notifier {
         },
         "loan/${l.id}",
     )
+
+    fun money(context: Context, a: MoneyAlerts.Alert) = post(context, a.key.hashCode(), CH_MONEY, a.title, a.text, a.route)
 
     /** A category reached 80% ([level] 80) or went over ([level] 100) of its budget for this cycle. */
     fun budget(context: Context, c: com.kharcha.app.data.Category, level: Int, spent: Double, budget: Double) = post(

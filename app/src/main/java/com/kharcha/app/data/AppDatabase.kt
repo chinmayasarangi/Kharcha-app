@@ -59,7 +59,9 @@ abstract class AppDatabase : RoomDatabase() {
     }
 
     companion object {
-        fun build(context: Context): AppDatabase =
-            Room.databaseBuilder(context, AppDatabase::class.java, "kharcha.db").build()
+        const val NAME = "kharcha.db"
+
+        fun build(context: Context, factory: androidx.sqlite.db.SupportSQLiteOpenHelper.Factory?): AppDatabase =
+            Room.databaseBuilder(context, AppDatabase::class.java, NAME).apply { factory?.let(::openHelperFactory) }.build()
     }
 }

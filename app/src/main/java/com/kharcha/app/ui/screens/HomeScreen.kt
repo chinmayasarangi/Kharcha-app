@@ -27,6 +27,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Savings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.EventNote
@@ -81,6 +84,7 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
     val bills by vm.bills.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf<TxnType?>(null) }
 
+    val money by vm.money.collectAsStateWithLifecycle()
     val scope by vm.scope.collectAsStateWithLifecycle()
 
     val totals = remember(txns) {
@@ -139,6 +143,31 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                             )
                         }
                     }
+                }
+            }
+            money?.let { m ->
+                val short = m.outlook.shortfalls.firstOrNull { it.certain }
+                if (m.safe.wrong.isNotEmpty()) item {
+                    Banner(Icons.Filled.Savings, "See what is safe to spend", "Correct the balance of ${m.safe.wrong.joinToString { it.name }} first", MaterialTheme.colorScheme.primary) { nav.navigate("forecast") }
+                }
+                // "Runs short" already says that nothing is spare.
+                // A new user has nothing recorded yet, so there is nothing to say.
+                else if (m.safe.total > 0 || (short == null && m.books.txns.isNotEmpty())) item {
+                    val s = m.safe
+                    val until = if (s.untilSalary) "until salary day" else "until ${Fmt.date(s.until)}"
+                    Banner(
+                        Icons.Filled.Savings, if (s.total > 0) "${Fmt.money(s.perDay)} a day is safe to spend" else "Nothing spare $until",
+                        if (s.total > 0) "${Fmt.money(kotlin.math.floor(s.total))} $until" else "See what is planned", if (s.total > 0) AppColors.income else AppColors.expense,
+                    ) { nav.navigate("forecast") }
+                }
+                short?.let { s -> item {
+                    Banner(Icons.Filled.Warning, "${s.account.name} may run short", "${Fmt.money(kotlin.math.ceil(s.short))} short on ${Fmt.date(s.day)}", AppColors.expense) { nav.navigate("forecast") }
+                } }
+                m.split?.let { sp -> item {
+                    Banner(Icons.Filled.CallSplit, "Your salary has arrived", "See how to split ${Fmt.money(sp.salary.amount)}", MaterialTheme.colorScheme.tertiary) { nav.navigate("split") }
+                } }
+                if (m.findings.isNotEmpty()) item {
+                    Banner(Icons.Filled.Warning, if (m.findings.size == 1) m.findings[0].title else "${m.findings.size} payments worth checking", m.findings.first().detail, AppColors.expense) { nav.navigate("checks") }
                 }
             }
             if (sync.requests.isNotEmpty()) item {

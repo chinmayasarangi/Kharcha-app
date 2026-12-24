@@ -16,6 +16,7 @@ import com.kharcha.app.data.MerchantRule
 import com.kharcha.app.data.Person
 import com.kharcha.app.data.Txn
 import com.kharcha.app.data.TxnType
+import com.kharcha.app.security.BackupCrypto
 import com.kharcha.app.util.Fmt
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,7 +26,8 @@ object BackupManager {
 
     private fun JSONObject.optLongOrNull(k: String): Long? = if (isNull(k) || !has(k)) null else getLong(k)
 
-    suspend fun exportJson(context: Context, db: AppDatabase, uri: Uri, filledFromApps: Set<String>) {
+    /** With a [password] only that password opens the file; without one anybody can read it. */
+    suspend fun exportJson(context: Context, db: AppDatabase, uri: Uri, filledFromApps: Set<String>, money: JSONObject, password: CharArray?) {
         val root = JSONObject()
         root.put("app", "Kharcha").put("version", 1).put("exportedAt", System.currentTimeMillis())
         root.put("categories", JSONArray().apply {
@@ -78,12 +80,15 @@ object BackupManager {
         })
         // Restored too, so what came from notifications is still held back from sync on the next phone.
         root.put("filledFromApps", JSONArray(filledFromApps.toList()))
+        root.put("money", money)
         root.put("people", JSONArray().apply {
             db.people().all().forEach { p ->
                 put(JSONObject().put("uid", p.uid).put("name", p.name).put("color", p.color).put("updatedAt", p.updatedAt))
             }
         })
-        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(root.toString(1).toByteArray()) }
+        val plain = root.toString(1).toByteArray()
+        val data = if (password == null) plain else BackupCrypto.encrypt(plain, password)
+        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(data) }
             ?: error("Cannot write file")
     }
 
@@ -91,10 +96,9 @@ object BackupManager {
      * Replaces all data with the backup's contents. Transactions without an owner (older backups) go to
      * [myPersonId]; people already on this phone are kept.
      */
-    suspend fun importJson(context: Context, db: AppDatabase, uri: Uri, myPersonId: String = "", markFilled: (String) -> Unit) {
-        val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
-            ?: error("Cannot read file")
-        val root = JSONObject(text)
+    suspend fun importJson(context: Context, db: AppDatabase, uri: Uri, myPersonId: String = "", password: CharArray?, markFilled: (String) -> Unit, restoreMoney: (JSONObject) -> Unit) {
+        val data = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot read file")
+        val root = JSONObject((if (BackupCrypto.isEncrypted(data)) BackupCrypto.decrypt(data, password ?: throw BackupCrypto.WrongPassword()) else data).decodeToString())
         require(root.optString("app") == "Kharcha") { "Not a Kharcha backup file" }
 
         fun arr(k: String) = root.optJSONArray(k) ?: JSONArray()
@@ -173,7 +177,15 @@ object BackupManager {
             db.aliases().insertAll(aliases)
             db.loans().insertAll(loans)
         }
+        root.optJSONObject("money")?.let(restoreMoney)
     }
+
+    /** Whether the file needs a password. */
+    fun isEncrypted(context: Context, uri: Uri): Boolean = context.contentResolver.openInputStream(uri)?.use { s ->
+        val b = ByteArray(64); var n = 0
+        while (n < b.size) { val r = s.read(b, n, b.size - n); if (r < 0) break; n += r }
+        BackupCrypto.isEncrypted(b.copyOf(n))
+    } ?: error("Cannot read file")
 
     /** Quotes a cell. Text a spreadsheet would run as a formula (a shop name can hold anything) is marked as text. */
     internal fun csv(cell: String): String {

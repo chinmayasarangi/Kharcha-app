@@ -35,6 +35,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.AutoMode
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Savings
+import androidx.compose.material.icons.filled.Warning
 import com.kharcha.app.ui.ios.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.ui.graphics.Color
@@ -94,12 +98,22 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
         snackbar.showSnackbar(r.fold({ ok }, { "Failed: ${it.message}" }))
     }
 
+    // Kept in memory only, and only until the file is written.
+    var password by remember { mutableStateOf<String?>(null) }
+    fun saveBackup(uri: android.net.Uri?) {
+        val pw = password; password = null
+        if (uri != null) run("Backup saved") { BackupManager.exportJson(context, vm.repo.db, uri, vm.repo.notes.filledFromApps(), vm.app.moneyPrefs.state.value.json(), pw?.toCharArray()) }
+    }
+    fun restore(uri: android.net.Uri, pw: String?) = run("Backup restored") {
+        BackupManager.importJson(context, vm.repo.db, uri, vm.prefs.personId, pw?.toCharArray(), vm.repo.notes::setFilledFromApps) { o -> vm.app.moneyPrefs.update { com.kharcha.app.money.MoneyState.read(o) } }
+        vm.prefs.dataLost = false
+    }
+
     val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         uri?.let { run("Exported to CSV") { BackupManager.exportCsv(context, vm.repo.db, it) } }
     }
-    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.let { run("Backup saved") { BackupManager.exportJson(context, vm.repo.db, it, vm.repo.notes.filledFromApps()) } }
-    }
+    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> saveBackup(uri) }
+    val plainBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> saveBackup(uri) }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { restoreUri = uri; dialog = "restore" }
     }
@@ -110,6 +124,7 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
         vm.prefs.update { it.copy(smsTracking = res[Manifest.permission.RECEIVE_SMS] == true) }
     }
 
+    val money by vm.money.collectAsStateWithLifecycle()
     val duplicates by vm.duplicates.collectAsStateWithLifecycle()
     val alerts by vm.app.alertPrefs.ui.collectAsStateWithLifecycle()
     val version = remember { runCatching { vm.app.packageManager.getPackageInfo(vm.app.packageName, 0).versionName }.getOrNull().orEmpty() }
@@ -122,6 +137,10 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                     NavRow(Icons.Filled.Group, IosGreen, "Household",
                         if (lookup.shared) lookup.people.joinToString(" · ") { lookup.nameOf(it.uid) } else "Share expenses with your partner",
                     ) { nav.navigate("household") }
+                    NavRow(Icons.Filled.Savings, IosGreen, "Safe to spend & forecast", "What is free until payday, and what is coming") { nav.navigate("forecast") }
+                    NavRow(Icons.Filled.AutoMode, IosPurple, "Regular payments", "Subscriptions, price rises, renewals", badge = money?.regulars?.count { it.rise != null || it.worthAsking(LocalDate.now()) }?.takeIf { it > 0 }?.toString()) { nav.navigate("regular") }
+                    NavRow(Icons.Filled.Warning, IosOrange, "Worth checking", "Double charges, unusual payments, late refunds", badge = money?.findings?.size?.takeIf { it > 0 }?.toString()) { nav.navigate("checks") }
+                    NavRow(Icons.Filled.CallSplit, IosTeal, "Split your salary", "How much goes to each pot") { nav.navigate("split") }
                     NavRow(Icons.Filled.EventNote, IosRed, "Bills & scheduled", "Reminders, auto-recorded transfers") { nav.navigate("bills") }
                     NavRow(com.kharcha.app.ui.components.AppIcons.account(com.kharcha.app.data.AccountType.BANK), IosIndigo, "Loans & EMIs", "What is left to pay, EMI reminders") { nav.navigate("loans") }
                     NavRow(Icons.Filled.Sms, IosTeal, "Detected from SMS", "Review bank alerts", badge = pending.size.takeIf { it > 0 }?.toString()) { nav.navigate("detected") }
@@ -151,6 +170,12 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                         if (on && needs) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         vm.prefs.update { it.copy(budgetAlerts = on) }
+                    }
+                    SwitchRow(Icons.Filled.NotificationsActive, IosPurple, "Money alerts", "Unusual payments, low balances, renewals, salary", settings.moneyAlerts) { on ->
+                        val needs = Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        if (on && needs) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        vm.prefs.update { it.copy(moneyAlerts = on) }
                     }
                     SwitchRow(Icons.Filled.NotificationsActive, IosRed, "Bill reminders", "Notify before bills are due", settings.billReminders, last = true) { on ->
                         val needs = Build.VERSION.SDK_INT >= 33 &&
@@ -188,8 +213,11 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                         else "Shared folder or Google Drive",
                         badge = sync.requests.size.takeIf { it > 0 }?.toString(),
                     ) { nav.navigate("sync") }
-                    NavRow(Icons.Filled.TableChart, IosGreen, "Export to CSV", "Open in Excel / Google Sheets") { csvLauncher.launch("kharcha-${LocalDate.now()}.csv") }
-                    NavRow(Icons.Filled.Backup, IosBlueTint, "Back up", "Save all data to a file (e.g. Google Drive)") { backupLauncher.launch("kharcha-backup-${LocalDate.now()}.json") }
+                    ListRow("Data on this phone", icon = Icons.Filled.Lock, iconColor = IosGray, chevron = false,
+                        subtitle = if (vm.app.storage.encrypted) "Encrypted with a key only this phone has" else "Not encrypted: this phone couldn't set it up",
+                        value = if (vm.app.storage.encrypted) "On" else "Off")
+                    NavRow(Icons.Filled.TableChart, IosGreen, "Export to CSV", "Readable by anyone who gets the file") { csvLauncher.launch("kharcha-${LocalDate.now()}.csv") }
+                    NavRow(Icons.Filled.Backup, IosBlueTint, "Back up", "Save all data to a file, locked with a password") { dialog = "backup" }
                     NavRow(Icons.Filled.Restore, IosOrange, "Restore from backup", "Replaces current data", last = true) { restoreLauncher.launch(arrayOf("application/json", "*/*")) }
                 }
             }
@@ -237,11 +265,29 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                 TextButton(onClick = {
                     val uri = restoreUri
                     dialog = ""
-                    if (uri != null) run("Backup restored") { BackupManager.importJson(context, vm.repo.db, uri, vm.prefs.personId, vm.repo.notes::setFilledFromApps) }
+                    if (uri != null) scope.launch {
+                        val locked = withContext(Dispatchers.IO) { runCatching { BackupManager.isEncrypted(context, uri) }.getOrDefault(false) }
+                        if (locked) dialog = "restorePassword" else restore(uri, null)
+                    }
                 }) { Text("Restore", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } },
         )
+        "backup" -> PasswordDialog(
+            "Back up", "Choose a password. Without it nobody can open the file, and that includes you: it can't be recovered. Save it somewhere safe, not next to the backup.",
+            confirm = true, action = "Continue", onDismiss = { dialog = "" },
+            other = "Save without a password" to { dialog = "plainBackup" },
+        ) { pw -> dialog = ""; password = pw; backupLauncher.launch("kharcha-backup-${LocalDate.now()}.kharcha") }
+        "plainBackup" -> AlertDialog(
+            onDismissRequest = { dialog = "" },
+            title = { Text("Save without a password?") },
+            text = { Text("Anyone who gets the file can read all your transactions and accounts. Only needed to go back to a version before 1.3.") },
+            confirmButton = { TextButton(onClick = { dialog = ""; password = null; plainBackupLauncher.launch("kharcha-backup-${LocalDate.now()}.json") }) { Text("Save", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Cancel") } },
+        )
+        "restorePassword" -> PasswordDialog("Backup password", "Enter the password this backup was saved with.", confirm = false, action = "Restore", onDismiss = { dialog = "" }) { pw ->
+            dialog = ""; restoreUri?.let { restore(it, pw) }
+        }
         "about" -> AlertDialog(
             onDismissRequest = { dialog = "" },
             title = { Text("Kharcha") },
@@ -251,6 +297,39 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
             confirmButton = { TextButton(onClick = { dialog = "" }) { Text("OK") } },
         )
     }
+}
+
+@Composable
+private fun PasswordDialog(
+    title: String, message: String, confirm: Boolean, action: String, onDismiss: () -> Unit, other: Pair<String, () -> Unit>? = null, onPassword: (String) -> Unit,
+) {
+    var pw by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    val min = com.kharcha.app.security.BackupCrypto.MIN_PASSWORD
+    val problem = when {
+        !confirm || pw.isEmpty() -> null
+        pw.length < min -> "At least $min characters"
+        again.isNotEmpty() && again != pw -> "The two don't match"
+        else -> null
+    }
+    val ready = if (confirm) pw.length >= min && pw == again else pw.isNotEmpty()
+    val hidden = androidx.compose.ui.text.input.PasswordVisualTransformation()
+    val keys = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                Text(message)
+                OutlinedTextField(pw, { pw = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, visualTransformation = hidden, keyboardOptions = keys)
+                if (confirm) OutlinedTextField(again, { again = it }, Modifier.fillMaxWidth(), label = { Text("Same password again") }, singleLine = true, visualTransformation = hidden, keyboardOptions = keys)
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                other?.let { (label, go) -> TextButton(onClick = go) { Text(label) } }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onPassword(pw) }, enabled = ready) { Text(action) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 // Apple's system colours for Settings-style icons.

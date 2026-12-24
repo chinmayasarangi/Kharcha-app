@@ -3,7 +3,7 @@ package com.kharcha.app.data
 import android.content.Context
 
 /** The newest balance a bank has stated in an SMS for an account (kept on this phone only), keyed by the account's uid. */
-class BankBalances(context: Context) {
+class BankBalances(context: Context, private val sealer: com.kharcha.app.security.Sealer) {
     private val sp = context.getSharedPreferences("bank_balances", Context.MODE_PRIVATE)
 
     class Reported(val amount: Double, val at: Long)
@@ -12,12 +12,19 @@ class BankBalances(context: Context) {
     fun note(uid: String, amount: Double, at: Long) {
         if (uid.isEmpty()) return
         val old = get(uid)
-        if (old == null || at >= old.at) sp.edit().putString(uid, "$amount|$at").apply()
+        if (old == null || at >= old.at) sp.edit().putString(uid, sealer.seal("$amount|$at")).apply()
     }
 
     fun get(uid: String): Reported? {
-        val p = sp.getString(uid, null)?.split('|') ?: return null
+        val p = sp.getString(uid, null)?.let(sealer::open)?.split('|') ?: return null
         return Reported(p.getOrNull(0)?.toDoubleOrNull() ?: return null, p.getOrNull(1)?.toLongOrNull() ?: return null)
+    }
+
+    /** Encrypts what an older version stored. */
+    @Synchronized
+    fun sealAll() {
+        val old = sp.all.mapNotNull { (k, v) -> (v as? String)?.takeIf { '|' in it }?.let { k to it } }
+        if (old.isNotEmpty()) sp.edit().apply { old.forEach { (k, v) -> putString(k, sealer.seal(v)) } }.apply()
     }
 
     fun clear(uid: String) = sp.edit().remove(uid).apply()

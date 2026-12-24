@@ -36,6 +36,11 @@ class KharchaApp : Application() {
         private set
     lateinit var alertPrefs: com.kharcha.app.alerts.AlertPrefs
         private set
+    lateinit var moneyPrefs: com.kharcha.app.money.MoneyPrefs
+        private set
+    /** How this phone's data is stored: encrypted, unless the phone can't keep a key. */
+    lateinit var storage: com.kharcha.app.security.EncryptedDb
+        private set
     /** Background work started by the app itself. A failure is logged instead of crashing the app. */
     val appScope: CoroutineScope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> com.kharcha.app.util.SafeLog.w("Background task failed", e) }
@@ -50,11 +55,14 @@ class KharchaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        bankBalances = com.kharcha.app.data.BankBalances(this)
         Fmt.currency = prefs.current.currency
         syncState = SyncState(this)
         alertPrefs = com.kharcha.app.alerts.AlertPrefs(this)
-        db = AppDatabase.build(this)
+        storage = com.kharcha.app.security.EncryptedDb.prepare(this, AppDatabase.NAME)
+        if (storage.lost) prefs.dataLost = true
+        db = AppDatabase.build(this, storage.factory)
+        bankBalances = com.kharcha.app.data.BankBalances(this, storage.sealer).also { it.sealAll() }
+        moneyPrefs = com.kharcha.app.money.MoneyPrefs(this, storage.sealer)
         repo = Repository(db, myPersonId = { prefs.personId }, notes = com.kharcha.app.data.SavedDuplicateNotes(this)) { SyncManager.requestSoon(this) }
         com.kharcha.app.sms.MerchantDirectory.local = defaults.vendors
         Notifier.createChannels(this)
@@ -80,7 +88,10 @@ class KharchaApp : Application() {
             prefs.settings.map { it.monthStartDay }.distinctUntilChanged()
                 .flatMapLatest { day -> repo.txnsIn(com.kharcha.app.util.Period.current(day)) }
                 .debounce(2_000)
-                .collect { runCatching { BudgetAlerts.check(this@KharchaApp) } }
+                .collect {
+                    runCatching { BudgetAlerts.check(this@KharchaApp) }
+                    runCatching { com.kharcha.app.work.MoneyAlerts.check(this@KharchaApp) }.onFailure { com.kharcha.app.util.SafeLog.w("Money check failed", it) }
+                }
         }
     }
 }

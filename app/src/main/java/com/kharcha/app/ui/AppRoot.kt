@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -136,6 +137,14 @@ fun AppRoot(
         }
     }
 
+    var lost by remember { androidx.compose.runtime.mutableStateOf(vm.prefs.dataLost) }
+    if (lost) com.kharcha.app.ui.ios.AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Your data couldn't be unlocked") },
+        text = { Text("The phone no longer has the key that Kharcha's data was encrypted with, so the app has started empty. To get your data back, use More → Restore from backup, or turn sync on again.") },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { vm.prefs.dataLost = false; lost = false }) { Text("OK") } },
+    )
+
     val showBar = tabs.any { t -> current?.hierarchy?.any { it.route == t.route } == true }
     Scaffold(
         bottomBar = {
@@ -199,6 +208,10 @@ fun AppRoot(
             composable("detected") { DetectedScreen(vm, nav) }
             composable("duplicates") { com.kharcha.app.ui.screens.DuplicatesScreen(vm, nav) }
             composable("alerts") { com.kharcha.app.ui.screens.PaymentAlertsScreen(vm, nav) }
+            composable("forecast") { com.kharcha.app.ui.screens.ForecastScreen(vm, nav) }
+            composable("regular") { com.kharcha.app.ui.screens.RegularScreen(vm, nav) }
+            composable("checks") { com.kharcha.app.ui.screens.ChecksScreen(vm, nav) }
+            composable("split") { com.kharcha.app.ui.screens.SplitScreen(vm, nav) }
             composable("mapaccounts") { MapAccountsScreen(vm, nav) }
             composable("categories") { CategoriesScreen(vm, nav) }
             composable("sync") { SyncScreen(vm, nav) }

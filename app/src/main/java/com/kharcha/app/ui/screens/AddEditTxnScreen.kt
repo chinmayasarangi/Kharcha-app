@@ -553,6 +553,21 @@ fun AddEditTxnScreen(
             OutlinedTextField(tags, { tags = it }, label = { Text("Tags (comma separated)") }, singleLine = true,
                 placeholder = { Text("e.g. trip-goa, office") }, modifier = Modifier.fillMaxWidth())
 
+            if (type == TxnType.EXPENSE && !refund && !splitMode) {
+                val by = com.kharcha.app.money.RefundTag.date(tags)
+                var pickRefund by remember { mutableStateOf(false) }
+                com.kharcha.app.ui.components.SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).clickable(enabled = by != null) { pickRefund = true }) {
+                            Text("Waiting for a refund", style = MaterialTheme.typography.bodyLarge)
+                            Text(if (by == null) "Get told if it doesn't arrive" else "Expected by ${Fmt.date(by)} · tap to change", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        com.kharcha.app.ui.ios.Switch(checked = by != null, onCheckedChange = { on -> tags = com.kharcha.app.money.RefundTag.set(tags, if (on) LocalDate.now().plusDays(10) else null) })
+                    }
+                }
+                if (pickRefund) com.kharcha.app.ui.components.DatePickDialog(by ?: LocalDate.now(), { pickRefund = false }) { tags = com.kharcha.app.money.RefundTag.set(tags, it); pickRefund = false }
+            }
+
             val ed = editing
             if (ed != null && ed.type == TxnType.EXPENSE && !ed.isMoneyBack && type == TxnType.EXPENSE && !refund) {
                 ReimbursementsSection(

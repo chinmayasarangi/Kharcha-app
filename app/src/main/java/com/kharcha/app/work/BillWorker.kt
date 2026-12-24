@@ -55,7 +55,7 @@ class BillWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 }
             }
             if (remind && app.prefs.current.billReminders) { remindCards(app); remindLoans(app) }
-            if (remind) BudgetAlerts.check(app)
+            if (remind) { BudgetAlerts.check(app); MoneyAlerts.check(app) }
         }
 
         /** Loan EMIs: remind from [Loan.remindDaysBefore] days before the due date until it is paid. */

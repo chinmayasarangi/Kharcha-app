@@ -17,6 +17,8 @@ data class Settings(
     val billReminders: Boolean = true,
     /** Notify when a category reaches 80% and 100% of its monthly budget. */
     val budgetAlerts: Boolean = true,
+    /** Notify about unusual payments, accounts about to run short, price rises, renewals and an arrived salary. */
+    val moneyAlerts: Boolean = true,
     val currency: String = "₹",
     /** Whose transactions the screens show: "" = everyone together, otherwise a [Person.uid]. */
     val scope: String = "",
@@ -44,6 +46,7 @@ class Prefs(context: Context) {
         monthStartDay = sp.getInt("monthStartDay", 1),
         billReminders = sp.getBoolean("billReminders", true),
         budgetAlerts = sp.getBoolean("budgetAlerts", true),
+        moneyAlerts = sp.getBoolean("moneyAlerts", true),
         currency = sp.getString("currency", "₹") ?: "₹",
         scope = sp.getString("scope", "") ?: "",
     )
@@ -52,6 +55,11 @@ class Prefs(context: Context) {
     var personId: String = sp.getString("personId", null) ?: java.util.UUID.randomUUID().toString().replace("-", "")
         .also { sp.edit().putString("personId", it).apply() }
         private set
+
+    /** The encrypted data could not be unlocked, and the user has not been told yet. */
+    var dataLost: Boolean
+        get() = sp.getBoolean("dataLost", false)
+        set(v) { sp.edit().putBoolean("dataLost", v).apply() }
 
     /** Use [uid] as this phone's owner from now on (e.g. after moving to a new phone). */
     fun adoptPerson(uid: String) {
@@ -69,6 +77,7 @@ class Prefs(context: Context) {
             .putInt("monthStartDay", s.monthStartDay.coerceIn(1, 28))
             .putBoolean("billReminders", s.billReminders)
             .putBoolean("budgetAlerts", s.budgetAlerts)
+            .putBoolean("moneyAlerts", s.moneyAlerts)
             .putString("currency", s.currency)
             .putString("scope", s.scope)
             .apply()

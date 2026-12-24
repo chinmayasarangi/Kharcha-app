@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -139,6 +141,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val duplicates: StateFlow<List<Pair<Txn, Txn>>> = repo.possibleDuplicates.stateIn(viewModelScope, lazily, emptyList())
     val bills: StateFlow<List<Bill>> = repo.bills.stateIn(viewModelScope, lazily, emptyList())
     val loans: StateFlow<List<com.kharcha.app.data.Loan>> = repo.loans.stateIn(viewModelScope, lazily, emptyList())
+
+    /** Safe to spend, forecast, regular payments, things to check and the salary split. Null until worked out. */
+    val money: StateFlow<com.kharcha.app.money.Money?> = combine(
+        combine(repo.allTxns, repo.accounts, repo.categories) { t, a, c -> Triple(t, a, c) }, combine(repo.bills, repo.loans) { b, l -> b to l },
+        app.moneyPrefs.state, repo.possibleDuplicates, settings.map { it.monthStartDay }.distinctUntilChanged(),
+    ) { (t, a, c), (b, l), s, d, day ->
+        val today = java.time.LocalDate.now()
+        val alerts = repo.db.pending().between(com.kharcha.app.util.Fmt.millis(today.minusDays(com.kharcha.app.money.Unusual.SHOW_DAYS)), Long.MAX_VALUE)
+        com.kharcha.app.money.Money.of(com.kharcha.app.money.Books(a, t, c, b, l, prefs.personId, day, today), s, d, com.kharcha.app.money.Money.toPerson(t, alerts))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, lazily, null)
 
     /** Last 6 budget months ending at the selected one: list of (period, transactions). */
     val trend: StateFlow<List<Pair<Period, List<Txn>>>> = period.flatMapLatest { p ->
