@@ -15,8 +15,8 @@ android {
         applicationId = "com.kharcha.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "1.5.3"
+        versionCode = 16
+        versionName = "1.5.4"
         vectorDrawables { useSupportLibrary = true }
         // The encryption library is native code; these cover every phone from the last decade and the emulator.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }

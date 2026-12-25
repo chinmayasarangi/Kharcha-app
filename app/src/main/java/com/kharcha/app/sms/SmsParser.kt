@@ -44,7 +44,7 @@ object SmsParser {
             """emi of|bill generated|will be deducted|converted into emi|to receive your|e-?voucher|\\bup to rs)"""
     )
     private val last4Rx = Regex(
-        """(?i)(?:a/?c|acct|account|card|ac)\s*(?:no\.?|number)?\s*(?:ending(?:\s*with)?|ending in)?\s*[:\-]?\s*[x*.\s]*(\d{3,6})"""
+        """(?i)(?:a/?cc?|acct|account|card)\s*(?:no\.?|number)?\s*(?:ending(?:\s*with)?|ending in)?\s*[:\-]?\s*[x*.\s]*(\d{3,6})"""
     )
     /** HDFC net banking: "debited from HDFC Bank XX1234", with no word for the account. Only a masked number counts. */
     private val bankNumberRx = Regex("""(?i)\bbank\s+[x*]+\s*(\d{3,6})\b""")
@@ -64,9 +64,8 @@ object SmsParser {
         """(?i)card\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[:\-]?\s*[x*.\s]*(\d{4})\b"""
     )
     private val acctLast4Rx = Regex(
-        """(?i)(?:a/?c|acct|account|\bac)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[:\-]?\s*[x*.\s]*(\d{3,6})"""
+        """(?i)(?:a/?cc?|acct|account)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[:\-]?\s*[x*.\s]*(\d{3,6})"""
     )
-    private val vpaRx = Regex("""(?i)(?:to|from|towards|at)\s+(?:vpa\s+)?([a-z0-9._\-]+)[@¡][a-z]+""")
     /** Axis: "UPI/P2M/123456789012/Merchant or Person Not you?" (credits: ".../NAME /BANK/note"). */
     private val upiRefRx = Regex("""(?i)\bUPI/P2[AM]/\d+/([^/;]+?)\s*(?:[/;]|$)""")
     /** HDFC SmartPay: "Bill Paid: City Power Board Bill 123456789012 of Rs..." */
@@ -80,12 +79,12 @@ object SmsParser {
     /** Axis card: "... 12-12-26 10:00:00 IST Flipkart Avl Limit". */
     private val afterTimeRx = Regex("""(?i)(?:\b(?:ist|[ap]m)|\d{2}:\d{2}:\d{2}(?:\s+ist)?)\s+(?:at\s+)?([a-z][a-z0-9 &._'*+\-]{1,40}?)\.?\s+(?:avl|avbl|available)\b""")
     /** Sending to an account number the bank only shows as "X1234". */
-    private val toAccountRx = Regex("""(?i)\bto\s+(?:a/?c\s*(?:no\.?)?\s*)?[x*]+(\d{3,4})\b""")
+    private val toAccountRx = Regex("""(?i)\bto\s+(?:a/?cc?\s*(?:no\.?)?\s*)?[x*]+(\d{3,4})\b""")
     private val merchantRx = Regex(
         """(?i)(?:\bat\b|@|\bto\b|\btowards\b|\bfor\b|\binfo[:\-]?|\bby\b|\bfrom\b)\s*([A-Za-z0-9._+][A-Za-z0-9 &._'*+/\-]{2,60}?)(?=\s+(?:on|to|ref|upi|avl|avbl|avail|available|via|using|txn|thru|dated|is|has|at|for|with|paid|will|was|successfully|basis)\b|[.,;:(]|\s*$)"""
     )
     private val noiseMerchant = Regex(
-        """(?i)^(your|you|a/?c|ac|acct|account|card|bank|the|rs|inr|upi|neft|imps|rtgs|ref|txn|mobile|refund|reversal|xx.*|\d+)$"""
+        """(?i)^(your|you|a/?cc?|acct|account|card|bank|the|rs|inr|upi|neft|imps|rtgs|ref|txn|mobile|refund|reversal|xx.*|\d+)$"""
     )
 
     fun isLikelyBankSender(sender: String): Boolean {
@@ -176,11 +175,7 @@ object SmsParser {
         for (rx in listOf(upiRefRx, neftNameRx, billPaidRx, orderRx)) {
             rx.find(text)?.groupValues?.get(1)?.let { clean(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
         }
-        vpaRx.find(text)?.let { m ->
-            val handle = m.groupValues[1]
-            return prettify(handle.substringBefore('.').replace(Regex("[0-9]{6,}"), ""))
-                .ifBlank { prettify(handle) }
-        }
+        UpiAddress.find(text)?.let { return UpiAddress.nameOf(it) }
         for (rx in listOf(onDateRx, onMerchantLimitRx, afterTimeRx)) {
             rx.find(text)?.groupValues?.get(1)?.let { clean(it) }?.takeIf { usable(it) }?.let { return it }
         }
@@ -188,7 +183,7 @@ object SmsParser {
             val cand = m.groupValues[1].trim().trimEnd('.', '-')
             if (cand.length >= 3 && !noiseMerchant.matches(cand) && cand.count { it.isLetter() } >= 3 &&
                 !cand.contains(Regex("(?i)\\b(rs|inr|transaction)\\b")) && !bankNumberRx.containsMatchIn(cand) &&
-                !cand.contains(Regex("(?i)\\b(a/?c|acct|account|card)\\b"))
+                !cand.contains(Regex("(?i)\\b(a/?cc?|acct|account|card)\\b"))
             ) {
                 return clean(cand)
             }
@@ -202,9 +197,10 @@ object SmsParser {
     private fun clean(s: String): String = prettify(s.trim().trim('.', '_', '-', ' ', '*'))
 
     private fun usable(s: String) = s.length >= 3 && s.count { it.isLetter() } >= 3 && !noiseMerchant.matches(s) &&
-        !s.contains(Regex("(?i)\\b(a/?c|acct|account|card|ist)\\b"))
+        !s.contains(Regex("(?i)\\b(a/?cc?|acct|account|card|ist)\\b"))
 
     fun tidy(name: String): String = clean(name)
+    internal fun tidyWords(name: String): String = prettify(name)
 
     private fun prettify(s: String): String =
         s.trim().split(Regex("\\s+")).joinToString(" ") { w ->

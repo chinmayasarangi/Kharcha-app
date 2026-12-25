@@ -24,11 +24,11 @@ object AccountScan {
 
     /** The word right before a number says what it is: "A/c XX1234" is an account, "card ending 1234" a card. */
     private val numberRx = Regex(
-        """(?i)(a/?c|acct|account|\bac|[a-z]*card)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[:\-]?\s*[x*.\s]*(\d{4,6})"""
+        """(?i)(a/?cc?|acct|account|[a-z]*card)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[:\-]?\s*[x*.\s]*(\d{4,6})"""
     )
 
     /** "Your A/C ending with 1111 ... charges for your Debit Card ending with 2222" says whose card it is. */
-    private val linkRx = Regex("""(?i)(?:a/?c|acct|account)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[x*.\s]*(\d{4})\b.*debit\s*card\s*(?:ending(?:\s*(?:with|in))?)?\s*[x*.\s]*(\d{4})\b""")
+    private val linkRx = Regex("""(?i)(?:a/?cc?|acct|account)\s*(?:no\.?|number)?\s*(?:ending(?:\s*(?:with|in))?)?\s*[x*.\s]*(\d{4})\b.*debit\s*card\s*(?:ending(?:\s*(?:with|in))?)?\s*[x*.\s]*(\d{4})\b""")
 
     private fun kindOf(body: String, last4: String): Kind {
         val word = numberRx.findAll(body).firstOrNull { it.groupValues[2].takeLast(4) == last4 }?.groupValues?.get(1) ?: return Kind.ACCOUNT

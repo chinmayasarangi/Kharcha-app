@@ -73,12 +73,12 @@ object CategoryGuesser {
             val valid = rules.filter { r -> categories.any { c -> c.id == r.categoryId } }
             // Exact merchant first; otherwise a close name ("Swiggy" vs "Swiggy Instamart"), preferring the longest overlap.
             val hit = valid.firstOrNull { it.merchantKey == key }
-                ?: valid.filter { Repository.sameMerchant(it.merchantKey, key) }
+                ?: valid.filter { !UpiAddress.isAddress(merchant) && Repository.sameMerchant(it.merchantKey, key) }
                     .maxByOrNull { minOf(it.merchantKey.length, key.length) }
             if (hit != null) return hit.categoryId to hit.subCategoryId
         }
         // Known businesses (named in the built-in directory), then generic keywords.
-        MerchantDirectory.find(merchant)?.let { vendor -> place(vendor.category, vendor.sub, type, categories)?.let { return it.first to it.second } }
+        MerchantDirectory.find(merchant)?.takeIf { !UpiAddress.isAddress(merchant) }?.let { vendor -> place(vendor.category, vendor.sub, type, categories)?.let { return it.first to it.second } }
         val hay = (merchant + " " + body).lowercase()
         for ((words, target) in keywords) if (words.any { hay.contains(it) }) place(target.first, target.second, type, categories)?.let { (parent, sub) ->
             return parent to (sub ?: if (target.second == null) categories.filter { it.parentId == parent }.singleOrNull()?.id else null)
@@ -124,9 +124,9 @@ object SmsProcessor {
         live.firstOrNull(::has)?.let { return it.id }
         // A shorter alert (from a UPI app, say) may give the debit card's number without saying what it is.
         linkedTo(last4, live, hintsIn("$sender $body"))?.let { return it.id }
-        val s = (sender + " " + body).uppercase()
         val isCard = body.contains("card", ignoreCase = true)
-        val bank = bankHints.entries.firstOrNull { s.contains(it.key) }?.value ?: return null
+        // The bank that sent it. The text can name the other side's bank too.
+        val bank = hintsIn(sender).ifEmpty { hintsIn(body) }.firstOrNull() ?: return null
         val candidates = live.filter { it.name.uppercase().replace(" ", "").contains(bank) }
         return (if (isCard) candidates.firstOrNull { it.type == AccountType.CREDIT_CARD } else candidates.firstOrNull { it.type == AccountType.BANK })
             ?.id ?: candidates.firstOrNull()?.id
@@ -152,7 +152,8 @@ object SmsProcessor {
     }
 
     internal fun hintsIn(text: String): List<String> {
-        val s = text.uppercase()
+        // "ravi.sbi@ybl" says where the other person banks.
+        val s = UpiAddress.without(text).uppercase()
         return bankHints.entries.filter { s.contains(it.key) }.map { it.value }.distinct()
     }
 
@@ -253,7 +254,7 @@ object SmsProcessor {
         val accounts = repo.db.accounts().all()
         val categories = repo.db.categories().all()
         // The user's own name for this merchant (or the built-in vendor name) is shown; the SMS's own name is kept as the code.
-        val shown = repo.nameFor(parsed.merchant)
+        val shown = repo.nameFor(parsed.merchant, body)
         val rules = repo.rules()
         val (cat, sub) = CategoryGuesser.guess(shown, body, parsed.type, categories, rules)
             .takeIf { it.first != null } ?: CategoryGuesser.guess(parsed.merchant, body, parsed.type, categories, rules)

@@ -393,8 +393,19 @@ class Repository(
     // ---------- Merchant names ----------
 
     /** What to show for a merchant an SMS named: the user's own name for it, else the built-in vendor name, else as given. */
-    suspend fun nameFor(raw: String): String =
-        db.aliases().get(merchantKey(raw))?.name ?: com.kharcha.app.sms.MerchantDirectory.displayName(raw)
+    suspend fun nameFor(raw: String, body: String = ""): String =
+        db.aliases().get(merchantKey(raw))?.name ?: oldAlias(raw, body) ?:
+            if (com.kharcha.app.sms.UpiAddress.isAddress(raw)) raw else com.kharcha.app.sms.MerchantDirectory.displayName(raw)
+
+    /** A name the user gave when the app still called this UPI address by its first word only ("Swiggy" for "swiggy.stores@..."). */
+    private suspend fun oldAlias(raw: String, body: String): String? {
+        val address = com.kharcha.app.sms.UpiAddress.find(body.replace('\n', ' ')) ?: return null
+        if (com.kharcha.app.sms.UpiAddress.nameOf(address) != raw) return null
+        val old = merchantKey(com.kharcha.app.sms.UpiAddress.oldNameOf(address))
+        // A code that was called just "Paytm" could be any shop.
+        if (com.kharcha.app.sms.UpiAddress.isAddress(raw) && old != merchantKey(address.substringBefore('@'))) return null
+        return old.takeIf { it.length >= 4 }?.let { db.aliases().get(it)?.name }
+    }
 
     private fun codeOf(t: Txn) = t.rawMerchant.ifEmpty { t.merchant }
     private fun codeOf(p: PendingSms) = p.rawMerchant.ifEmpty { p.merchant }
@@ -440,7 +451,7 @@ class Repository(
             db.rules().upsert(MerchantRule(key, t.categoryId, t.subCategoryId, now()))
             // Bank SMS from the same merchant still waiting for review get the category just chosen.
             db.pending().pendingNow()
-                .filter { it.type == t.type && sameMerchant(merchantKey(it.merchant), key) }
+                .filter { it.type == t.type && sameName(it.merchant, t.merchant) }
                 .forEach { db.pending().setCategory(it.id, t.categoryId, t.subCategoryId) }
         }
     }
@@ -581,7 +592,7 @@ class Repository(
                 val fresh = parsed?.merchant.orEmpty()
                 // Not renamed by the user: still what the SMS gave (or what an earlier repair put there).
                 val unedited = t.merchant.isEmpty() || t.merchant == p.merchant || t.merchant == t.rawMerchant
-                val merchant = if (unedited && fresh.isNotEmpty() && fresh != t.merchant) nameFor(fresh) else t.merchant
+                val merchant = if (unedited && fresh.isNotEmpty() && fresh != t.merchant) nameFor(fresh, p.body) else t.merchant
                 var cat = t.categoryId; var sub = t.subCategoryId
                 if (cat == null && !t.isReimbursement) {
                     val (c, sc) = com.kharcha.app.sms.CategoryGuesser.guess(merchant, p.body, t.type, categories, rules)
@@ -594,6 +605,47 @@ class Repository(
                     categoryId = cat, subCategoryId = sub,
                 )
                 if (updated != t) { db.txns().update(updated.copy(updatedAt = now())); n++ }
+            }
+        }
+        if (n > 0) onLocalChange()
+        return n
+    }
+
+    /**
+     * Corrects payments that older versions read only in part: named by the first piece of a UPI address ("C" for
+     * "c.verma.sbi@..."), or without the account number because the bank writes "Acc". What the user changed stays, and so do
+     * balances entered at [freshStart]. Returns how many transactions changed.
+     */
+    suspend fun rereadUpi(freshStart: Long): Int {
+        var n = 0
+        db.withTransaction {
+            keepingBalances(freshStart) {
+                val accounts = db.accounts().all(); val categories = db.categories().all(); val fallback = defaultAccountId()
+                for (p in db.pending().added() + db.pending().pendingNow()) {
+                    if (p.type == TxnType.TRANSFER) continue
+                    val parsed = com.kharcha.app.sms.SmsParser.parse(p.body) ?: continue
+                    val address = com.kharcha.app.sms.UpiAddress.find(p.body.replace('\n', ' '))
+                    val old = address?.let { com.kharcha.app.sms.UpiAddress.oldNameOf(it) }
+                    val rename = old != null && parsed.merchant != old && parsed.merchant == com.kharcha.app.sms.UpiAddress.nameOf(address)
+                    val name = if (rename) nameFor(parsed.merchant, p.body) else ""
+                    val number = if (p.last4.isEmpty()) parsed.last4 else ""
+                    val real = if (number.length == 4) accounts.filter { !it.archived && it.last4.endsWith(number) }.singleOrNull()
+                        // The bank's name alone, when its account has no number yet.
+                        ?: accounts.firstOrNull { it.id == com.kharcha.app.sms.SmsProcessor.matchAccount(p.sender, p.body, number, accounts) } else null
+                    val target = real?.let { Pots.route(Reconcile.root(it, accounts).id, p.categoryId, accounts, categories) }
+                    var q = p
+                    if (rename && p.merchant == old) q = q.copy(merchant = name, rawMerchant = parsed.merchant)
+                    if (number.isNotEmpty()) q = q.copy(last4 = number, accountId = target ?: p.accountId)
+                    if (q != p) db.pending().update(q)
+                    for (t in db.txns().fromAlert(p.fingerprint)) {
+                        if (t.type == TxnType.TRANSFER) continue
+                        var u = t
+                        if (rename && t.merchant == old) u = u.copy(merchant = name, rawMerchant = parsed.merchant)
+                        // Only where the app itself had put it.
+                        if (target != null && t.accountId == (p.accountId ?: fallback)) u = u.copy(accountId = target)
+                        if (u != t) { db.txns().update(u.copy(updatedAt = now())); n++ }
+                    }
+                }
             }
         }
         if (n > 0) onLocalChange()
@@ -1098,7 +1150,12 @@ class Repository(
         fun sameMerchant(a: String, b: String) =
             a.isNotEmpty() && b.isNotEmpty() && (a == b || (minOf(a.length, b.length) >= 4 && (a.contains(b) || b.contains(a))))
 
-        fun merchantKey(m: String) = m.lowercase().replace(Regex("[^a-z0-9]"), "").take(24)
+        /** What tells a merchant apart. Codes of one payment company start alike, so for a UPI address the end counts. */
+        fun merchantKey(m: String) = m.lowercase().replace(Regex("[^a-z0-9]"), "").let { if (com.kharcha.app.sms.UpiAddress.isAddress(m)) it.takeLast(24) else it.take(24) }
+
+        /** [sameMerchant] for names. A UPI address is only ever the same as itself: "Paytm" isn't every Paytm code. */
+        fun sameName(a: String, b: String) = merchantKey(a).let { x -> val y = merchantKey(b)
+            if (com.kharcha.app.sms.UpiAddress.isAddress(a) || com.kharcha.app.sms.UpiAddress.isAddress(b)) x == y else sameMerchant(x, y) }
 
         fun nextDue(epochDay: Long, f: Frequency): Long {
             val d = LocalDate.ofEpochDay(epochDay)

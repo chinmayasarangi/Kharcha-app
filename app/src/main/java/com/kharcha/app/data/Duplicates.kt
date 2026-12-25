@@ -108,12 +108,14 @@ object Duplicates {
     fun transferRefs(body: String): Set<String> = refs(body) + bankRefRx.findAll(body).map { it.value.uppercase() }
 
     /** Names the parser falls back to; they say nothing about who was paid. */
-    fun vague(merchant: String) = merchant.isBlank() || merchant == "Credit" || merchant == "Refund" || merchant.startsWith("Transfer ••")
+    fun vague(merchant: String) = merchant.isBlank() || merchant == "Credit" || merchant == "Refund" || merchant.startsWith("Transfer ••") ||
+        com.kharcha.app.sms.UpiAddress.isAddress(merchant)
 
     private fun sameAmount(a: Double, b: Double) = abs(a - b) < 0.005
 
     private fun namesClash(a: String, b: String) =
-        !vague(a) && !vague(b) && !Repository.sameMerchant(Repository.merchantKey(a), Repository.merchantKey(b))
+        if (com.kharcha.app.sms.UpiAddress.isAddress(a) && com.kharcha.app.sms.UpiAddress.isAddress(b)) a != b
+        else !vague(a) && !vague(b) && !Repository.sameMerchant(Repository.merchantKey(a), Repository.merchantKey(b))
 
     /** "AX-HDFCBK-S" and "VM-HDFCBK" are the same bank. */
     private fun header(sender: String) = sender.uppercase().split('-').filter { it.length > 2 }.maxByOrNull { it.length } ?: sender.uppercase()

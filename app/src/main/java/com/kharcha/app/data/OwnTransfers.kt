@@ -79,6 +79,8 @@ class OwnTransfers(private val accounts: List<Account>, names: List<String>, pri
             // Older versions put the user's own account number here for money received.
             return !a.alert.last4.endsWith(number) && b.alert.last4.isNotEmpty() && !b.alert.last4.endsWith(number)
         }
+        // An unnamed QR code is still somebody else's, unless the address has the user's name in it.
+        if (com.kharcha.app.sms.UpiAddress.isAddress(m)) return !mine(m)
         return !Duplicates.vague(m) && !mine(m) && !channelRx.matches(m)
     }
 

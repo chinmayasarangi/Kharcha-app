@@ -589,6 +589,9 @@ fun AddEditTxnScreen(
                     Text("Read from this $smsKind" + if (smsFrom.isNotEmpty()) " · $smsFrom" else "", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(smsBody, style = MaterialTheme.typography.bodyMedium)
+                    com.kharcha.app.sms.UpiAddress.find(smsBody.replace('\n', ' '))?.let {
+                        Text("UPI address: $it", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+                    }
                 }
             }
             arrival?.let { a ->

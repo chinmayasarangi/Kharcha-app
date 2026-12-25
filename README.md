@@ -231,6 +231,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.5.1 | Two SMS about one transfer between the user's own accounts become one transfer, matched by the bank reference in both |
 | 1.5.2 | Also joins a debit and a credit of the same amount within an hour, asks when unsure, and can undo it |
 | 1.5.3 | Read the last 7 to 180 days of SMS again, also deleted entries and from before a fresh start; catches SMS missed while the app was closed |
+| 1.5.4 | Full names from UPI addresses ("C Verma", not "C"); QR codes without a name are told apart by their address |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 
