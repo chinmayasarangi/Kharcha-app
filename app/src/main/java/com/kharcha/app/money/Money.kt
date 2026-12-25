@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 
 /** All the money features' results at one moment. */
-class Money(val books: Books, val safe: Safe, val outlook: Outlook, val regulars: List<Regular>, val findings: List<Finding>, val split: Split?) {
+class Money(val books: Books, val safe: Safe, val outlook: Outlook, val regulars: List<Regular>, val findings: List<Finding>, val split: Split?, val cover: Cover? = null) {
     companion object {
         /** A UPI alert marks a payment to a person (P2A) differently from one to a shop (P2M). */
         fun toPerson(txns: List<Txn>, alerts: List<PendingSms>): Set<Long> {
@@ -22,6 +22,7 @@ class Money(val books: Books, val safe: Safe, val outlook: Outlook, val regulars
                 b, Forecast.safe(b, regulars, s.counted), Forecast.outlook(b, regulars), regulars,
                 Unusual.find(b, regulars, duplicates, toPerson, s.regulars).filter { it.id !in s.dismissed },
                 SalarySplit.suggest(b, s.plan)?.takeIf { it.salary.uid != s.splitDone && it.open },
+                s.cover?.let { Cover.of(b, it, s.coverFor) },
             )
         }
 

@@ -598,11 +598,12 @@ fun AddEditTxnScreen(
                 com.kharcha.app.ui.components.SectionCard {
                     Text("Money arrived · ${a.source()} · ${a.sender}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (a.body.isNotEmpty()) Text(a.body, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = {
+                    // Money moved for card bills is undone where it was recorded.
+                    if (source != "COVER") TextButton(onClick = {
                         vm.io { vm.repo.splitTransfer(txnId) }
                         nav.popBackStack()
                     }) { Text("Not a transfer") }
-                    Text("Brings back the payment and the income as two entries.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (source != "COVER") Text("Brings back the payment and the income as two entries.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             alsoFrom.forEach { a ->

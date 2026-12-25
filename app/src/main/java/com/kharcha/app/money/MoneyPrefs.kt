@@ -24,6 +24,12 @@ data class MoneyState(
     val alertsFrom: Long = 0,
     /** Account and card numbers from SMS that were already added once (bank, kind, last 4 digits). */
     val accountsSeen: Set<String> = emptySet(),
+    /** Which pots pay for card spending; null until the user saves it. See [Cover]. */
+    val cover: CoverPlan? = null,
+    /** What each transfer recorded for card bills (uid) was for: category uid -> amount. */
+    val coverFor: Map<String, Map<String, Double>> = emptyMap(),
+    /** Bank alerts of transfers the user said aren't for card bills. */
+    val coverNot: Set<String> = emptySet(),
 ) {
     fun json(): JSONObject = JSONObject()
         .put("counted", counted?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
@@ -31,6 +37,8 @@ data class MoneyState(
         .put("dismissed", JSONArray(dismissed.toList())).put("notified", JSONArray(notified.toList()))
         .put("plan", JSONObject().apply { plan.forEach { (k, v) -> put(k, v) } }).put("splitDone", splitDone).put("alertsFrom", alertsFrom)
         .put("accountsSeen", JSONArray(accountsSeen.toList()))
+        .put("cover", cover?.let { JSONObject().put("payer", it.payer).put("links", JSONObject(it.links)).put("chosen", JSONArray(it.chosen.toList())).put("from", it.from) } ?: JSONObject.NULL)
+        .put("coverFor", JSONObject().apply { coverFor.forEach { (k, v) -> put(k, JSONObject(v)) } }).put("coverNot", JSONArray(coverNot.toList()))
 
     companion object {
         private fun JSONArray?.set(): Set<String> = this?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
@@ -42,6 +50,11 @@ data class MoneyState(
             plan = o.optJSONObject("plan")?.let { p -> p.keys().asSequence().associateWith { p.getDouble(it) } } ?: emptyMap(),
             splitDone = o.optString("splitDone"), alertsFrom = o.optLong("alertsFrom"),
             accountsSeen = o.optJSONArray("accountsSeen").set(),
+            cover = o.optJSONObject("cover")?.let { c ->
+                CoverPlan(c.getString("payer"), c.getJSONObject("links").let { l -> l.keys().asSequence().associateWith { l.getString(it) } }, c.optJSONArray("chosen").set(), c.optLong("from"))
+            },
+            coverFor = o.optJSONObject("coverFor")?.let { m -> m.keys().asSequence().associateWith { k -> m.getJSONObject(k).let { v -> v.keys().asSequence().associateWith { v.getDouble(it) } } } } ?: emptyMap(),
+            coverNot = o.optJSONArray("coverNot").set(),
         )
     }
 }

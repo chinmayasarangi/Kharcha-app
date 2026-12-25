@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.AutoMode
@@ -143,6 +144,8 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                     NavRow(Icons.Filled.AutoMode, IosPurple, "Regular payments", "Subscriptions, price rises, renewals", badge = money?.regulars?.count { it.rise != null || it.worthAsking(LocalDate.now()) }?.takeIf { it > 0 }?.toString()) { nav.navigate("regular") }
                     NavRow(Icons.Filled.Warning, IosOrange, "Worth checking", "Double charges, unusual payments, late refunds", badge = money?.findings?.size?.takeIf { it > 0 }?.toString()) { nav.navigate("checks") }
                     NavRow(Icons.Filled.CallSplit, IosTeal, "Split your salary", "How much goes to each pot") { nav.navigate("split") }
+                    NavRow(Icons.Filled.SwapHoriz, IosIndigo, "Set aside for card bills", "How much to move from each pot", value = money?.cover?.total?.takeIf { it > 0 }?.let { Fmt.money(it) }) { nav.navigate("cover") }
+                    NavRow(Icons.Filled.Link, IosIndigo, "Card bill mapping", "Which pot pays for which category") { nav.navigate("covermap") }
                     NavRow(Icons.Filled.CurrencyRupee, IosBlueTint, "Enter balances", "What each account and pot holds now") { nav.navigate("balances") }
                     NavRow(Icons.Filled.EventNote, IosRed, "Bills & scheduled", "Reminders, auto-recorded transfers") { nav.navigate("bills") }
                     NavRow(com.kharcha.app.ui.components.AppIcons.account(com.kharcha.app.data.AccountType.BANK), IosIndigo, "Loans & EMIs", "What is left to pay, EMI reminders") { nav.navigate("loans") }

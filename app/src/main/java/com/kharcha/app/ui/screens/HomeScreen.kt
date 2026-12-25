@@ -197,6 +197,15 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
                 m.split?.let { sp -> item {
                     Banner(Icons.Filled.CallSplit, "Your salary has arrived", "See how to split ${Fmt.money(sp.salary.amount)}", MaterialTheme.colorScheme.tertiary) { nav.navigate("split") }
                 } }
+                val c = m.cover
+                if (c != null && c.payer != null && c.time && c.total > 0) item {
+                    Banner(Icons.Filled.SwapHoriz, "Move ${Fmt.money(c.total)} to ${c.payer.name}", "For card bills, ${c.banks.size} transfer(s) left", AppColors.transfer) { nav.navigate("cover") }
+                }
+                // Not set up yet, but there are pots and card payments it would be about.
+                else if (c == null && com.kharcha.app.money.Cover.isTime(m.books.today) && m.books.live.any { it.parentUid.isNotEmpty() } &&
+                    m.books.txns.any { it.type == TxnType.EXPENSE && m.books.isCard(it.accountId) && Fmt.toDate(it.timestamp).let { d -> d.year == m.books.today.year && d.month == m.books.today.month } }) item {
+                    Banner(Icons.Filled.SwapHoriz, "Set aside money for card bills", "See how much to move from each pot", AppColors.transfer) { nav.navigate("covermap") }
+                }
                 if (m.findings.isNotEmpty()) item {
                     Banner(Icons.Filled.Warning, if (m.findings.size == 1) m.findings[0].title else "${m.findings.size} payments worth checking", m.findings.first().detail, AppColors.expense) { nav.navigate("checks") }
                 }

@@ -214,6 +214,8 @@ fun AppRoot(
             composable("checks") { com.kharcha.app.ui.screens.ChecksScreen(vm, nav) }
             composable("balances") { com.kharcha.app.ui.screens.BalancesScreen(vm, nav) }
             composable("split") { com.kharcha.app.ui.screens.SplitScreen(vm, nav) }
+            composable("cover") { com.kharcha.app.ui.screens.CoverScreen(vm, nav) }
+            composable("covermap") { com.kharcha.app.ui.screens.CoverMapScreen(vm, nav) }
             composable("mapaccounts") { MapAccountsScreen(vm, nav) }
             composable("categories") { CategoriesScreen(vm, nav) }
             composable("sync") { SyncScreen(vm, nav) }

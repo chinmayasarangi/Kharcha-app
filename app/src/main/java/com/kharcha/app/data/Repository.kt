@@ -162,7 +162,7 @@ class Repository(
     /** Brings back the payment and the income a transfer was joined from. They are not joined again. */
     suspend fun splitTransfer(id: Long): Boolean {
         val done = db.withTransaction {
-            val t = db.txns().get(id) ?: return@withTransaction false
+            val t = db.txns().get(id)?.takeIf { it.source != "COVER" } ?: return@withTransaction false
             val into = arrivalOf(t) ?: return@withTransaction false
             val out = smsFor(t) ?: return@withTransaction false
             notes.setSeparate(out.fingerprint, into.fingerprint)
@@ -218,6 +218,42 @@ class Repository(
         }
         onLocalChange()
     }
+
+    // ---------- Money set aside for card bills (see CoverMoves) ----------
+
+    suspend fun saveCover(parts: List<Txn>) {
+        db.withTransaction { parts.forEach { saveTxnInTx(it, learn = false) } }
+        onLocalChange()
+    }
+
+    /** [reported], recorded from the bank's alerts, is the transfer already recorded as [parts]: it goes, its alerts stay with them. */
+    suspend fun attachToCover(parts: List<Txn>, reported: Txn) {
+        db.withTransaction {
+            val t = db.txns().get(reported.id) ?: return@withTransaction
+            val rows = parts.mapNotNull { db.txns().byUid(it.uid) }
+            val arrival = if (t.type == TxnType.INCOME) t.smsRef else arrivalOf(t)?.fingerprint
+            if (arrival != null) rows.forEach { notes.setJoined(it.uid, arrival) }
+            if (t.type != TxnType.INCOME) rows.forEach { db.txns().update(it.copy(smsRef = t.smsRef, timestamp = t.timestamp, updatedAt = now())) }
+            db.txns().delete(t.id); tombstone(t.uid, TABLE_TXNS)
+        }
+        onLocalChange()
+    }
+
+    /** Deletes [parts] and records again, by themselves, the bank's alerts they had taken in. Returns those alerts. */
+    suspend fun undoCover(parts: List<Txn>): Set<String> {
+        val alerts = db.withTransaction {
+            val rows = parts.mapNotNull { db.txns().byUid(it.uid) }
+            val found = rows.flatMap { listOfNotNull(smsFor(it), arrivalOf(it)) }.distinctBy { it.id }
+            rows.forEach { db.txns().delete(it.id); tombstone(it.uid, TABLE_TXNS) }
+            found.sortedBy { it.timestamp }.forEach { restore(it, add = true) }
+            found
+        }
+        onLocalChange()
+        return alerts.map { it.fingerprint }.toSet()
+    }
+
+    /** Whether [t] names a shop or a person other than the user. */
+    suspend fun namesSomeoneElse(t: Txn) = ownTransferRules().namesSomeoneElse(t.merchant)
 
     // ---------- Splitting a purchase across categories ----------
 

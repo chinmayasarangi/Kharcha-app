@@ -62,7 +62,7 @@ fun TransfersScreen(vm: MainViewModel, nav: NavHostController) {
                         Button(
                             onClick = {
                                 scope.launch {
-                                    val err = withContext(Dispatchers.IO) { vm.repo.joinTransfer(out, into) }
+                                    val err = withContext(Dispatchers.IO) { vm.repo.joinTransfer(out, into).also { com.kharcha.app.money.CoverMoves.check(vm.app) } }
                                     snackbar.showSnackbar(err ?: "Recorded as one transfer")
                                 }
                             },

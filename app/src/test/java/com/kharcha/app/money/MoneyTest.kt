@@ -269,3 +269,82 @@ class MoneyAlertsTest {
     }
     @Test fun farAwayShortfallsWait() = assertTrue(due(emptyList(), listOf(bill("Fees", 30_000.0, today.plusDays(20))), today).isEmpty())
 }
+
+/** Which pots pay for card spending. */
+class CoverTest {
+    private fun a(id: Long, name: String, parent: String = "", type: AccountType = AccountType.BANK, open: Double = 9_000.0) = Account(id = id, uid = "a$id", name = name, parentUid = parent, type = type, openingBalance = open)
+    private fun c(id: Long, name: String, parent: Long? = null) = Category(id = id, uid = "c$id", name = name, type = TxnType.EXPENSE, parentId = parent)
+    private val accs = listOf(
+        a(1, "ICICI"), a(2, "ICICI - Expenses", "a1"), a(3, "ICICI - Income", "a1"), a(4, "BOB"), a(5, "BOB - Music", "a4"), a(6, "BOB - Fun&Treats", "a4"), a(7, "BOB - Extra", "a4"), a(8, "BOB - Junior", "a4"),
+        a(9, "YES - Trekking"), a(10, "CITI"), a(11, "CITI - Yoga", "a10"), a(12, "CITI - Swimming", "a10"), a(13, "IDFC - Pension"), a(14, "IDFC X - Home"), a(15, "AU - Rainy Day"),
+        a(20, "ICICI Card", type = AccountType.CREDIT_CARD), a(21, "IDFC Card", type = AccountType.CREDIT_CARD), a(22, "Cash", type = AccountType.CASH),
+    )
+    private val cats = listOf(
+        c(1, "Music Lessons"), c(2, "Fun & Treats Fund"), c(3, "Toys", 2), c(4, "Trekking"), c(5, "Trekking", 4), c(6, "Pensions & Policies"), c(7, "Old Age", 6), c(8, "Swimming&Yoga"), c(9, "Swimming", 8), c(10, "Studio/yoga", 8),
+        c(11, "Rainy Day"), c(12, "Nursery"), c(13, "Transportation"), c(14, "Extra", 13), c(15, "Bakery"), c(16, "Repairs"), c(17, "Miscellaneous"),
+    )
+    private val fees = Bill(id = 1, uid = "b1", name = "Fees", amount = 100.0, type = TxnType.EXPENSE, accountId = 8, categoryId = 12, nextDue = 0)
+    private val start = Fmt.millis(LocalDate.of(2027, 1, 1))
+    private val late = LocalDate.of(2027, 1, 28)
+    private val plan = CoverMatch.plan(null, accs, cats, listOf(fees), start)!!
+    private fun pay(amount: Double, top: Long?, sub: Long? = null, day: LocalDate = late, account: Long = 20) = spend(day, amount, "Shop", top, account).copy(subCategoryId = sub)
+    private fun cover(t: List<Txn>, p: CoverPlan = plan, ledger: Map<String, Map<String, Double>> = emptyMap(), day: LocalDate = late, accounts: List<Account> = accs, categories: List<Category> = cats) =
+        Cover.of(Books(accounts, t, categories, emptyList(), emptyList(), "me", 1, day), p, ledger)
+    private fun moved(from: Long, amount: Double, n: Int = 0) = move(late, amount, from, 2).copy(uid = Cover.uid("m", n))
+
+    @Test fun matchesPotsByName() {
+        assertEquals("a2", plan.payer)
+        assertEquals(mapOf("c1" to "a5", "c2" to "a6", "c4" to "a9", "c6" to "a13", "c9" to "a12", "c10" to "a11", "c11" to "a15", "c12" to "a8"), plan.links.filterValues { it.isNotEmpty() })
+        assertEquals("every main category is decided", cats.filter { it.parentId == null }.map { it.uid }.toSet(), plan.links.keys.filter { k -> cats.first { it.uid == k }.parentId == null }.toSet())
+    }
+    @Test fun matchesTheStartingCategoriesToo() {
+        val l = CoverMatch.suggest(listOf(a(1, "Bank Exp"), a(2, "Trips"), a(3, "Gym"), a(4, "Education"), a(5, "Savings")), listOf(c(1, "Travel"), c(2, "Fitness & Sports"), c(3, "Studies"), c(4, "Interest")), emptyList(), "a1")
+        assertEquals(mapOf("c1" to "a2", "c2" to "a3", "c3" to "a4"), l)
+    }
+    @Test fun suggestingAgainKeepsWhatTheUserSet() {
+        val mine = plan.copy(links = plan.links + ("c12" to "a7") + ("c4" to ""), chosen = setOf("c12", "c4"))
+        val again = CoverMatch.plan(mine, accs, cats, listOf(fees), 5)!!
+        assertEquals("a7", again.links["c12"]); assertEquals("", again.links["c4"]); assertEquals("a5", again.links["c1"]); assertEquals(start, again.from)
+        assertEquals("a8", CoverMatch.plan(mine, accs, cats, listOf(fees), 5, replace = true)!!.links["c12"])
+    }
+    @Test fun addsUpPerPotAndBank() {
+        val v = cover(listOf(pay(6000.0, 1), pay(200.0, 1), pay(-500.0, 1), pay(4850.0, 2, 3), pay(1200.0, 8, 9), pay(2500.0, 8, 10), pay(900.0, 15), pay(70.0, null), pay(300.0, 1, account = 5)))
+        val hdfc = v.banks[0]
+        assertEquals("BOB", hdfc.account.name); assertEquals(10_550.0, hdfc.total, 0.0); assertEquals(listOf(5700.0, 4850.0), hdfc.rows.map { it.need })
+        assertEquals(3700.0, v.banks[1].total, 0.0); assertEquals(14_250.0, v.total, 0.0); assertEquals(900.0, v.direct, 0.0); assertEquals(70.0, v.unsorted, 0.0)
+        assertEquals(3, Cover.payments(Books(accs, listOf(pay(1.0, 1), pay(2.0, 1), pay(3.0, 1), pay(4.0, 4)), cats, emptyList(), emptyList(), "me", 1, late), plan, hdfc.rows[0]).size)
+    }
+    @Test fun onlyWhatIsNewAfterMoving() {
+        val first = pay(6000.0, 1); val row = cover(listOf(first)).banks[0].rows[0]
+        val m = moved(5, 6000.0); val ledger = mapOf(m.uid to Cover.share(row, 6000.0))
+        assertEquals(0.0, cover(listOf(first, m), ledger = ledger).total, 0.0)
+        assertEquals(250.0, cover(listOf(first, m, pay(250.0, 1)), ledger = ledger).total, 0.0)
+        assertEquals("moved already, so a new pot isn't asked for it again", 0.0, cover(listOf(first, m), plan.copy(links = plan.links + ("c1" to "a7")), ledger).total, 0.0)
+        assertEquals("moved less", 1000.0, cover(listOf(first, m.copy(amount = 5000.0)), ledger = ledger).total, 0.0)
+        assertEquals("carried into next month", 1000.0, cover(listOf(first, m.copy(amount = 5000.0)), ledger = ledger, day = LocalDate.of(2027, 2, 25)).total, 0.0)
+        assertEquals("a refund after moving", 0.0, cover(listOf(first, m, pay(-400.0, 1)), ledger = ledger).total, 0.0)
+        assertEquals("comes off the next", 100.0, cover(listOf(first, m, pay(-400.0, 1), pay(500.0, 1)), ledger = ledger).total, 0.0)
+        assertEquals("without a record of what it was for", 0.0, cover(listOf(first, m)).total, 0.0)
+    }
+    @Test fun splitsRefundsShareEvenly() {
+        val row = cover(listOf(pay(1000.0, 2, 3), pay(500.0, 2), pay(-300.0, 2))).banks[0].rows[0]
+        assertEquals(1200.0, row.need, 0.0); assertEquals(600.0, Cover.share(row, 600.0).values.sum(), 0.001)
+    }
+    @Test fun shortPotsAndGonePots() {
+        assertEquals(1000.0, cover(listOf(pay(10_000.0, 1))).banks[0].rows[0].short, 0.0)
+        val gone = cover(listOf(pay(10.0, 1)), accounts = accs.map { if (it.id == 5L) it.copy(archived = true) else it })
+        assertEquals(0.0, gone.total, 0.0); assertEquals(listOf("Music Lessons"), gone.lostPot.map { it.name })
+        assertEquals(listOf("New"), cover(emptyList(), categories = cats + c(30, "New")).undecided.map { it.name })
+    }
+    @Test fun leavesOutOthersAndEarlier() {
+        assertEquals(0.0, cover(listOf(pay(10.0, 1).copy(owner = "partner"), pay(10.0, 1, day = LocalDate.of(2026, 12, 31)))).total, 0.0)
+    }
+    @Test fun theLastSevenDays() {
+        assertFalse(Cover.isTime(LocalDate.of(2026, 12, 24))); assertTrue(Cover.isTime(LocalDate.of(2026, 12, 25)))
+        assertFalse(Cover.isTime(LocalDate.of(2027, 2, 21))); assertTrue(Cover.isTime(LocalDate.of(2027, 2, 22))); assertFalse(Cover.isTime(LocalDate.of(2027, 3, 1)))
+    }
+    @Test fun isSavedAndReadBack() {
+        val s = MoneyState(cover = plan.copy(chosen = setOf("c1")), coverFor = mapOf("cover:m:0" to mapOf("c1" to 5.5)), coverNot = setOf("x"))
+        assertEquals(s, MoneyState.read(org.json.JSONObject(s.json().toString()))); assertNull(MoneyState.read(org.json.JSONObject("{}")).cover)
+    }
+}

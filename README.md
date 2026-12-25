@@ -232,6 +232,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.5.2 | Also joins a debit and a credit of the same amount within an hour, asks when unsure, and can undo it |
 | 1.5.3 | Read the last 7 to 180 days of SMS again, also deleted entries and from before a fresh start; catches SMS missed while the app was closed |
 | 1.5.4 | Full names from UPI addresses ("C Verma", not "C"); QR codes without a name are told apart by their address |
+| 1.6.0 | Set aside for card bills: how much to move from each pot for what was spent on credit cards, with an editable mapping of categories to pots |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 

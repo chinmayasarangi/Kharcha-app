@@ -202,10 +202,13 @@ object SmsProcessor {
             // From before the user started fresh: already part of the balances they entered.
             val fresh = app.prefs.freshStart
             val print = "${timestamp / 60000}|${parsed.amount}|${body.hashCode()}"
-            if (timestamp < fresh && !force) false
+            val new = if (timestamp < fresh && !force) false
             else if (app.repo.seenSms(sender, body, timestamp)) force && app.repo.deletedEntryOf(sender, body, timestamp)?.let { app.repo.restore(it, app.prefs.current.autoAddSms) } == true
             else if (timestamp < fresh) app.repo.keepingBalances(fresh) { record(context, sender, body, timestamp, notify, parsed, print) }
             else record(context, sender, body, timestamp, notify, parsed, print)
+            // After a scan, once for all of them.
+            if (new && notify) coverMoves(app)
+            new
         }
     }
 
@@ -230,8 +233,12 @@ object SmsProcessor {
             // recorded by itself when it names one of the user's own accounts; otherwise it waits for their OK.
             val number = alert.parsed.last4.ifEmpty { alert.parsed.cardLast4 }
             val trusted = kind != AppKind.MAIL || (number.length >= 3 && app.db.accounts().all().any { (it.last4.isNotEmpty() && it.last4.endsWith(number)) || number in it.debitCardNumbers })
-            record(context, sender, alert.text, timestamp, notify, alert.parsed, print, trusted, bankFromText = kind != AppKind.UPI)
+            record(context, sender, alert.text, timestamp, notify, alert.parsed, print, trusted, bankFromText = kind != AppKind.UPI).also { if (it && notify) coverMoves(app) }
         }
+    }
+
+    private suspend fun coverMoves(app: KharchaApp) {
+        runCatching { com.kharcha.app.money.CoverMoves.check(app) }.onFailure { com.kharcha.app.util.SafeLog.w("Card bill transfers not checked", it) }
     }
 
     /** Remembers the bank's own balance from this SMS, to check the app's figure against it (see [Reconcile]). */
@@ -286,7 +293,7 @@ object SmsProcessor {
             noteBalance(app, body, timestamp, from, accounts)
             return recordCardPayment(context, sender, body, timestamp, notify, parsed, fingerprint, accounts, card, from, autoAdd)
         }
-        billPayment(sender, body, timestamp, parsed, accounts, repo)?.let { m ->
+        billPayment(sender, body, timestamp, parsed, accounts, repo)?.takeIf { !com.kharcha.app.money.CoverMoves.expects(app, matched, parsed.amount, timestamp) }?.let { m ->
             return recordCardPayment(context, sender, body, timestamp, notify, parsed, fingerprint, accounts, m.card, m.from, autoAdd)
         }
         noteBalance(app, body, timestamp, matched, accounts)
@@ -392,6 +399,7 @@ object SmsProcessor {
         app.appScope.launch {
             val done = runCatching { scanInbox(app, days, force = true) { left, added, read -> _scan.value = Scan(days, left, added, read) } }
             done.onFailure { com.kharcha.app.util.SafeLog.w("Scan stopped", it) }
+            coverMoves(app)
             _scan.value = (_scan.value ?: Scan(days, 0)).copy(left = null, failed = done.isFailure)
         }
     }
@@ -437,5 +445,6 @@ object SmsProcessor {
         val last = sp.getLong("smsReadTo", 0)
         if (last > 0) readInbox(app, maxOf(last - 3_600_000L, now - 7L * 24 * 3_600_000), force = false)
         sp.edit().putLong("smsReadTo", now).apply()
+        coverMoves(app)
     }
 }
