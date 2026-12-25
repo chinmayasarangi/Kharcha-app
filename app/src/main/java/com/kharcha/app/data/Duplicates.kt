@@ -30,6 +30,8 @@ interface DuplicateNotes {
     /** For a transfer (uid) made from two alerts: fingerprint of the one about the money arriving. */
     fun joined(transfer: String): String?
     fun setJoined(transfer: String, arrival: String)
+    /** The transfers (uid) ever made from the alert [arrival]. */
+    fun transfersFrom(arrival: String): Set<String>
     /** Forgets everything, when the transactions themselves are erased. */
     fun clear()
 
@@ -45,6 +47,7 @@ class MemoryDuplicateNotes : DuplicateNotes {
     private val t = HashMap<String, String>()
     @Synchronized override fun joined(transfer: String) = t[transfer]
     @Synchronized override fun setJoined(transfer: String, arrival: String) { t[transfer] = arrival }
+    @Synchronized override fun transfersFrom(arrival: String) = t.filterValues { it == arrival }.keys.toSet()
     @Synchronized override fun filledFromApps() = f.toSet()
     @Synchronized override fun clear() { m.clear(); s.clear(); f.clear(); t.clear(); changes.value++ }
     @Synchronized override fun setFilledFromApps(key: String) { f += key }
@@ -63,6 +66,7 @@ class SavedDuplicateNotes(context: Context) : DuplicateNotes {
     override fun setFilledFromApps(key: String) { sp.edit().putBoolean("f:$key", true).apply() }
     override fun joined(transfer: String) = sp.getString("t:$transfer", null)
     override fun setJoined(transfer: String, arrival: String) { sp.edit().putString("t:$transfer", arrival).apply() }
+    override fun transfersFrom(arrival: String) = sp.all.filter { it.key.startsWith("t:") && it.value == arrival }.keys.map { it.drop(2) }.toSet()
     override fun merged() = sp.all.entries.filter { it.key.startsWith("m:") }.associate { it.key.drop(2) to it.value.toString() }
     override fun setMerged(duplicate: String, main: String) { sp.edit().putString("m:$duplicate", main).apply(); bump() }
     override fun removeMerged(duplicate: String) { sp.edit().remove("m:$duplicate").apply(); bump() }

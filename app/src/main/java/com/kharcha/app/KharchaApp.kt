@@ -67,6 +67,8 @@ class KharchaApp : Application() {
         val now = android.os.SystemClock.elapsedRealtime()
         if (!onScreen || !readyToSync || (openSyncAt > 0 && now - openSyncAt < 120_000)) return
         openSyncAt = now
+        // First what came by SMS while the app couldn't run, so it is synced too.
+        appScope.launch { runCatching { com.kharcha.app.sms.SmsProcessor.catchUp(this@KharchaApp) }.onFailure { com.kharcha.app.util.SafeLog.w("Missed SMS not read", it) } }
         SyncManager.syncNowInBackground(this)
     }
 

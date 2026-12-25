@@ -139,6 +139,13 @@ interface TxnDao {
     @Query("SELECT toAccountId AS id, SUM(amount) AS delta FROM txns WHERE type = 'TRANSFER' AND toAccountId IS NOT NULL GROUP BY toAccountId")
     fun observeTransfersIn(): Flow<List<AccountDelta>>
 
+    /** The same two sums, of what is dated before [moment] only. */
+    @Query("SELECT accountId AS id, SUM(CASE WHEN type = 'INCOME' THEN amount ELSE -amount END) AS delta FROM txns WHERE timestamp < :moment GROUP BY accountId")
+    suspend fun outflowsBefore(moment: Long): List<AccountDelta>
+
+    @Query("SELECT toAccountId AS id, SUM(amount) AS delta FROM txns WHERE type = 'TRANSFER' AND toAccountId IS NOT NULL AND timestamp < :moment GROUP BY toAccountId")
+    suspend fun transfersInBefore(moment: Long): List<AccountDelta>
+
     @Insert
     suspend fun insert(t: Txn): Long
 
@@ -331,6 +338,10 @@ interface PendingDao {
 
     @Query("SELECT * FROM pending_sms WHERE type = 'TRANSFER' AND timestamp >= :start AND timestamp < :end")
     suspend fun transfersBetween(start: Long, end: Long): List<PendingSms>
+
+    /** The alerts [countSame] counts. */
+    @Query("SELECT * FROM pending_sms WHERE sender = :sender AND body = :body AND timestamp >= :start AND timestamp <= :end ORDER BY id")
+    suspend fun same(sender: String, body: String, start: Long, end: Long): List<PendingSms>
 
     /** Same SMS already captured: the live receiver and an inbox scan stamp it with slightly different times. */
     @Query("SELECT COUNT(*) FROM pending_sms WHERE sender = :sender AND body = :body AND timestamp >= :start AND timestamp <= :end")

@@ -941,6 +941,50 @@ class Repository(
     /** True when this SMS was captured before (within [SAME_SMS_WINDOW] of [timestamp]). */
     suspend fun seenSms(sender: String, body: String, timestamp: Long): Boolean =
         db.pending().countSame(sender, body, timestamp - SAME_SMS_WINDOW, timestamp + SAME_SMS_WINDOW) > 0
+    /**
+     * The alert to record again when the user asks for an SMS that was read before: the one its entry was made from, if that
+     * entry has been deleted since. Null when it is still recorded, waiting, or was ignored by the user.
+     */
+    suspend fun deletedEntryOf(sender: String, body: String, timestamp: Long): PendingSms? {
+        val p = db.pending().same(sender, body, timestamp - SAME_SMS_WINDOW, timestamp + SAME_SMS_WINDOW).minByOrNull { kotlin.math.abs(it.timestamp - timestamp) } ?: return null
+        val main = if (p.status == PendingStatus.MERGED) notes.merged()[p.fingerprint]?.let { db.pending().byFingerprint(it) } ?: return null else p
+        if (main.status != PendingStatus.ADDED || db.txns().fromAlert(main.fingerprint).isNotEmpty()) return null
+        if (notes.transfersFrom(main.fingerprint).any { db.txns().byUid(it) != null }) return null
+        // Entries that don't say which SMS they came from: a reimbursement, or one from an older version.
+        val near = db.txns().between(main.timestamp - 2 * 3_600_000L, main.timestamp + 2 * 3_600_000L + 1).filter { it.source == "SMS" && it.smsRef.isEmpty() }
+        if (near.any { kotlin.math.abs(it.timestamp - main.timestamp) <= 60_000L || (it.type == TxnType.TRANSFER && kotlin.math.abs(it.amount - kotlin.math.abs(main.amount)) < 0.005) }) return null
+        return main
+    }
+
+    /** Records an alert whose entry was deleted again, or puts it up for review when [add] is off. */
+    suspend fun restore(p: PendingSms, add: Boolean): Boolean {
+        db.pending().setStatus(p.id, PendingStatus.PENDING)
+        if (add) (p.accountId ?: defaultAccountId())?.let { acceptPending(p.copy(status = PendingStatus.PENDING), it) }
+        return true
+    }
+
+    /**
+     * Runs [record], which adds something from before [moment], and keeps every balance as it was: the user entered theirs
+     * at that moment, so older payments are already part of them.
+     */
+    suspend fun <T> keepingBalances(moment: Long, record: suspend () -> T): T {
+        val before = effectsBefore(moment)
+        val r = record()
+        val after = effectsBefore(moment)
+        for (id in before.keys + after.keys) {
+            val moved = (after[id] ?: 0.0) - (before[id] ?: 0.0)
+            if (kotlin.math.abs(moved) < 0.005) continue
+            db.accounts().get(id)?.let { db.accounts().update(it.copy(openingBalance = Math.round((it.openingBalance - moved) * 100) / 100.0, updatedAt = now())) }
+        }
+        return r
+    }
+
+    private suspend fun effectsBefore(moment: Long): Map<Long, Double> {
+        val sums = HashMap<Long, Double>()
+        for (d in db.txns().outflowsBefore(moment) + db.txns().transfersInBefore(moment)) sums.merge(d.id, d.delta, Double::plus)
+        return sums
+    }
+
     suspend fun getPending(id: Long) = db.pending().get(id)
     suspend fun setPendingStatus(id: Long, s: PendingStatus) = db.pending().setStatus(id, s)
     suspend fun ignoreAllPending() = db.pending().ignoreAll()

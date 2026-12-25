@@ -21,6 +21,11 @@ import com.kharcha.app.data.Repository
 import com.kharcha.app.data.Seed
 import com.kharcha.app.data.TxnType
 import com.kharcha.app.work.Notifier
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -183,16 +188,23 @@ object SmsProcessor {
     /** Runs [block] while no message is being handled. */
     suspend fun <T> exclusive(block: suspend () -> T): T = lock.withLock { block() }
 
-    /** Parse one SMS and store it as a detected transaction (or add it directly when auto-add is on). Returns true if new. */
-    suspend fun process(context: Context, sender: String, body: String, timestamp: Long, notify: Boolean): Boolean {
+    /**
+     * Parse one SMS and store it as a detected transaction (or add it directly when auto-add is on). Returns true if new.
+     * [force]: the user asked for it, so also when it is from before they started fresh, or its entry was deleted.
+     */
+    suspend fun process(context: Context, sender: String, body: String, timestamp: Long, notify: Boolean, force: Boolean = false): Boolean {
         if (!SmsParser.isLikelyBankSender(sender)) return false
         val parsed = SmsParser.parse(body) ?: return false
         val app = context.applicationContext as KharchaApp
         if (notify) runCatching { AccountFinder.onMessage(app, sender, body, timestamp) }.onFailure { com.kharcha.app.util.SafeLog.w("Account not added", it) }
         return lock.withLock {
             // From before the user started fresh: already part of the balances they entered.
-            if (timestamp < app.prefs.freshStart || app.repo.seenSms(sender, body, timestamp)) false
-            else record(context, sender, body, timestamp, notify, parsed, "${timestamp / 60000}|${parsed.amount}|${body.hashCode()}")
+            val fresh = app.prefs.freshStart
+            val print = "${timestamp / 60000}|${parsed.amount}|${body.hashCode()}"
+            if (timestamp < fresh && !force) false
+            else if (app.repo.seenSms(sender, body, timestamp)) force && app.repo.deletedEntryOf(sender, body, timestamp)?.let { app.repo.restore(it, app.prefs.current.autoAddSms) } == true
+            else if (timestamp < fresh) app.repo.keepingBalances(fresh) { record(context, sender, body, timestamp, notify, parsed, print) }
+            else record(context, sender, body, timestamp, notify, parsed, print)
         }
     }
 
@@ -223,6 +235,8 @@ object SmsProcessor {
 
     /** Remembers the bank's own balance from this SMS, to check the app's figure against it (see [Reconcile]). */
     private fun noteBalance(app: KharchaApp, body: String, timestamp: Long, accountId: Long?, accounts: List<Account>) {
+        // Older than the balances the user entered when they started fresh.
+        if (timestamp < app.prefs.freshStart) return
         val bal = SmsParser.balance(body) ?: return
         val a = accounts.firstOrNull { it.id == accountId } ?: return
         if (a.type == AccountType.CREDIT_CARD) return
@@ -282,7 +296,8 @@ object SmsProcessor {
             val fallback = repo.defaultAccountId() ?: return true
             repo.acceptPending(pending.copy(id = id), fallback)
             if (notify) Notifier.smsAdded(context, pending)
-            runCatching { com.kharcha.app.work.BudgetAlerts.check(app) }
+            // After a scan, the app checks once for all of them.
+            if (notify) runCatching { com.kharcha.app.work.BudgetAlerts.check(app) }
         } else if (notify) {
             Notifier.smsDetected(context, pending)
         }
@@ -362,26 +377,64 @@ object SmsProcessor {
 
     private val cardWord = Regex("""(?i)(credit\s*card|\bcard\b|\bcc\b)""")
 
-    /** Scan the SMS inbox for the last [days] days. Returns number of new transactions found. */
-    suspend fun scanInbox(context: Context, days: Int): Int {
+    /** A scan of past SMS the user asked for. [left] is null once it is done. */
+    data class Scan(val days: Int, val left: Int?, val added: Int = 0, val read: Int = 0, val failed: Boolean = false)
+
+    private val _scan = MutableStateFlow<Scan?>(null)
+    val scan: StateFlow<Scan?> = _scan.asStateFlow()
+    fun scanSeen() { _scan.update { if (it?.left == null) null else it } }
+
+    /** Reads the last [days] days again, whatever was read, deleted or erased before. Goes on when the screen is closed. */
+    fun startScan(app: KharchaApp, days: Int) {
+        if (_scan.value?.left != null) return
+        _scan.value = Scan(days, left = 0)
+        app.appScope.launch {
+            val done = runCatching { scanInbox(app, days, force = true) { left, added, read -> _scan.value = Scan(days, left, added, read) } }
+            done.onFailure { com.kharcha.app.util.SafeLog.w("Scan stopped", it) }
+            _scan.value = (_scan.value ?: Scan(days, 0)).copy(left = null, failed = done.isFailure)
+        }
+    }
+
+    /** Scan the SMS inbox for the last [days] days. Returns number of new transactions found. [force]: see [process]. */
+    suspend fun scanInbox(context: Context, days: Int, force: Boolean = false, progress: (left: Int, added: Int, read: Int) -> Unit = { _, _, _ -> }): Int {
         // The accounts first, so each payment lands on the right one.
         runCatching { AccountFinder.run(context.applicationContext as KharchaApp, tell = false) }.onFailure { com.kharcha.app.util.SafeLog.w("Accounts not added", it) }
-        val since = System.currentTimeMillis() - days * 24L * 3600 * 1000
-        var found = 0
+        return readInbox(context, System.currentTimeMillis() - days * 24L * 3600 * 1000, force, progress)
+    }
+
+    private suspend fun readInbox(context: Context, since: Long, force: Boolean, progress: (Int, Int, Int) -> Unit = { _, _, _ -> }): Int {
+        var found = 0; var read = 0
+        // Oldest first: a card's bill is recognised by what was spent on the card before.
         val cursor = context.contentResolver.query(
             Uri.parse("content://sms/inbox"),
             arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
-            "${Telephony.Sms.DATE} >= ?", arrayOf(since.toString()), "${Telephony.Sms.DATE} DESC"
-        ) ?: return 0
+            "${Telephony.Sms.DATE} >= ?", arrayOf(since.toString()), "${Telephony.Sms.DATE} ASC"
+        ) ?: error("No SMS inbox")
         cursor.use {
             while (it.moveToNext()) {
                 val addr = it.getString(0) ?: continue
                 val body = it.getString(1) ?: continue
                 val date = it.getLong(2)
                 // One unreadable message must not stop the scan.
-                if (runCatching { process(context, addr, body, date, notify = false) }.getOrElse { e -> com.kharcha.app.util.SafeLog.w("SMS skipped", e); false }) found++
+                if (runCatching { process(context, addr, body, date, notify = false, force = force) }.getOrElse { e -> com.kharcha.app.util.SafeLog.w("SMS skipped", e); false }) found++
+                if (SmsParser.isLikelyBankSender(addr) && SmsParser.parse(body) != null) read++
+                progress(it.count - it.position - 1, found, read)
             }
         }
         return found
+    }
+
+    /**
+     * Records SMS that came while the phone kept the app from running. Looks at what arrived since the last time (a week at
+     * most); the first time there is nothing to compare with, so it only notes the time.
+     */
+    suspend fun catchUp(app: KharchaApp) {
+        val sp = app.getSharedPreferences("app", Context.MODE_PRIVATE)
+        val can = app.prefs.current.smsTracking && app.checkSelfPermission(android.Manifest.permission.READ_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!can) { sp.edit().remove("smsReadTo").apply(); return }
+        val now = System.currentTimeMillis()
+        val last = sp.getLong("smsReadTo", 0)
+        if (last > 0) readInbox(app, maxOf(last - 3_600_000L, now - 7L * 24 * 3_600_000), force = false)
+        sp.edit().putLong("smsReadTo", now).apply()
     }
 }

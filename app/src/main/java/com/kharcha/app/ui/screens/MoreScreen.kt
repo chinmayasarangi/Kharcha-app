@@ -164,6 +164,7 @@ fun MoreScreen(vm: MainViewModel, nav: NavHostController, onEnableLock: (Boolean
                         if (on && !granted) smsLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS))
                         else vm.prefs.update { it.copy(smsTracking = on) }
                     }
+                    NavRow(Icons.Filled.Sms, IosTeal, "Read past SMS now", "Last 7, 15, 30, 90 or 180 days") { nav.navigate("detected") }
                     SwitchRow(Icons.Filled.AutoMode, IosPurple, "Auto-add SMS transactions", "Recorded straight away; edit any that are wrong", settings.autoAddSms) { on ->
                         vm.prefs.update { it.copy(autoAddSms = on) }
                         if (on) vm.io { vm.repo.addAllWaiting() }

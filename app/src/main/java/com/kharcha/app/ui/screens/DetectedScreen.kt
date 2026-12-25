@@ -73,33 +73,25 @@ fun DetectedScreen(vm: MainViewModel, nav: NavHostController) {
     val accounts by vm.accounts.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var scanning by remember { mutableStateOf(false) }
-    var askDays by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { SmsProcessor.scanSeen() } }
+    val scan by SmsProcessor.scan.collectAsStateWithLifecycle()
+    val scanning = scan?.left != null
     var expanded by remember { mutableStateOf<Long?>(null) }
 
     val fallbackAccount = MainAccounts.spending(accounts)?.id ?: 0L
-
-    fun scan(days: Int) {
-        scanning = true
-        scope.launch {
-            val n = withContext(Dispatchers.IO) { runCatching { SmsProcessor.scanInbox(context, days) }.getOrElse { -1 } }
-            scanning = false
-            snackbar.showSnackbar(if (n < 0) "Couldn't read SMS" else "$n new transaction(s) found")
-        }
-    }
 
     var pendingDays by remember { mutableStateOf(30) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res[Manifest.permission.READ_SMS] == true) {
             vm.prefs.update { it.copy(smsTracking = res[Manifest.permission.RECEIVE_SMS] == true || it.smsTracking) }
-            scan(pendingDays)
+            SmsProcessor.startScan(vm.app, pendingDays)
         } else scope.launch { snackbar.showSnackbar("SMS permission is needed to detect transactions") }
     }
     fun hasSms() = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
 
     fun requestScan(days: Int) {
         pendingDays = days
-        if (hasSms()) scan(days)
+        if (hasSms()) SmsProcessor.startScan(vm.app, days)
         else permLauncher.launch(arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS))
     }
 
@@ -132,10 +124,31 @@ fun DetectedScreen(vm: MainViewModel, nav: NavHostController) {
                             else vm.prefs.update { it.copy(smsTracking = on) }
                         })
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = { askDays = true }, enabled = !scanning) { Text("Scan inbox") }
-                        if (scanning) CircularProgressIndicator(Modifier.padding(start = 8.dp).width(24.dp).height(24.dp), strokeWidth = 2.dp)
+                }
+            }
+            item {
+                SectionCard {
+                    Text("Read past SMS now", fontWeight = FontWeight.SemiBold)
+                    Text("Adds every payment from the period that isn't recorded, also ones you deleted or that are from before you started fresh. " +
+                        "Payments from before you started fresh don't change your balances.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    listOf(listOf(7, 15, 30), listOf(90, 180)).forEach { row ->
+                        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { d -> OutlinedButton(onClick = { requestScan(d) }, enabled = !scanning, modifier = Modifier.weight(1f)) { Text("$d days") } }
+                        }
+                    }
+                    scan?.let { s ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (s.left != null) { CircularProgressIndicator(Modifier.width(20.dp).height(20.dp), strokeWidth = 2.dp); Spacer(Modifier.width(10.dp)) }
+                            Text(when {
+                                s.left != null -> "Reading the last ${s.days} days: ${s.left} messages left, ${s.added} added"
+                                s.failed -> "Couldn't read your SMS. ${s.added} added before it stopped."
+                                s.added > 0 -> "${s.added} added from the last ${s.days} days"
+                                s.read > 0 -> "Nothing to add: the ${s.read} payment messages of the last ${s.days} days are already recorded or were ignored"
+                                else -> "No payment messages in the last ${s.days} days"
+                            }, style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
             }
@@ -197,18 +210,4 @@ fun DetectedScreen(vm: MainViewModel, nav: NavHostController) {
             }
         }
     }
-
-    if (askDays) AlertDialog(
-        onDismissRequest = { askDays = false },
-        title = { Text("Scan SMS inbox") },
-        text = {
-            Column {
-                Text("Look for bank transactions in messages from the last:")
-                listOf(7, 30, 90, 180).forEach { d ->
-                    TextButton(onClick = { askDays = false; requestScan(d) }) { Text("$d days") }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { askDays = false }) { Text("Cancel") } },
-    )
 }
