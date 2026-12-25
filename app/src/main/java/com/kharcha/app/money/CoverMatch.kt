@@ -29,9 +29,12 @@ object CoverMatch {
     private fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}]+")).filter { it.length >= 3 }.map(::stem).filter { it !in empty }.toSet()
     private fun stem(w: String) = when { w.endsWith("ies") && w.length > 4 -> w.dropLast(3) + "y"; w.endsWith("s") && !w.endsWith("ss") && w.length > 3 -> w.dropLast(1); else -> w }
 
-    /** Where money for card bills can come from: accounts and pots, but not a main account that only holds pots. */
+    /**
+     * Where money for card bills can come from: bank accounts and pots, but not a main account that only holds pots. Not cash,
+     * wallets or meal coupons: a bank transfer can't be made from them.
+     */
     fun sources(accounts: List<Account>) = accounts.filter { a ->
-        !a.archived && a.type != AccountType.CREDIT_CARD && a.type != AccountType.CASH && accounts.none { !it.archived && a.uid.isNotEmpty() && it.parentUid == a.uid }
+        !a.archived && a.type == AccountType.BANK && accounts.none { !it.archived && a.uid.isNotEmpty() && it.parentUid == a.uid }
     }
 
     fun payer(accounts: List<Account>): Account? = sources(accounts).let { l -> MainAccounts.namedSpending(l) ?: MainAccounts.spending(l) }
@@ -43,7 +46,8 @@ object CoverMatch {
         val byUid = accounts.associateBy { it.uid }
         val banks = SmsProcessor.bankHints.values.map { it.lowercase() }.toSet() + "indusind"
         val about = pots.associateWith { p ->
-            words(p.name.substringAfter(" - ")) - words(byUid[p.parentUid]?.name.orEmpty()) - banks
+            // "Bank - Trip", but also "Bank Trip - 1234".
+            words(p.name.substringAfter(" - ")).ifEmpty { words(p.name) } - words(byUid[p.parentUid]?.name.orEmpty()) - banks
         }.filterValues { it.isNotEmpty() }
         val cats = categories.filter { it.type == TxnType.EXPENSE && !it.archived && it.uid.isNotEmpty() }
         val tops = cats.filter { it.parentId == null }

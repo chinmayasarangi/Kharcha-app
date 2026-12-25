@@ -339,6 +339,16 @@ class CoverTest {
     @Test fun leavesOutOthersAndEarlier() {
         assertEquals(0.0, cover(listOf(pay(10.0, 1).copy(owner = "partner"), pay(10.0, 1, day = LocalDate.of(2026, 12, 31)))).total, 0.0)
     }
+    @Test fun walletsAndCouponsPayNoCardBills() {
+        val with = accs + a(40, "Bakery Coupon", type = AccountType.WALLET)
+        assertFalse("a40" in CoverMatch.plan(null, with, cats, listOf(fees), start)!!.links.values); assertFalse(CoverMatch.sources(with).any { it.id == 40L })
+        // As saved by 1.6.0.
+        val v = cover(listOf(pay(572.0, 15), pay(100.0, 4)), plan.copy(links = plan.links + ("c15" to "a40")), accounts = with)
+        assertEquals(100.0, v.total, 0.0); assertEquals(572.0, v.direct, 0.0); assertTrue(v.lostPot.isEmpty())
+    }
+    @Test fun aNumberAfterTheNameIsNotItsPurpose() =
+        assertEquals(mapOf("c1" to "a2"), CoverMatch.suggest(listOf(a(1, "ICICI Expenses"), a(2, "BOB Music - 0011")), listOf(c(1, "Music Lessons"), c(2, "Trekking")), emptyList(), "a1"))
+    @Test fun paiseHaveTwoDigits() { assertEquals("4,570.10", Fmt.money(4570.1).drop(1)); assertEquals("572", Fmt.money(572.0).drop(1)) }
     @Test fun theLastSevenDays() {
         assertFalse(Cover.isTime(LocalDate.of(2026, 12, 24))); assertTrue(Cover.isTime(LocalDate.of(2026, 12, 25)))
         assertFalse(Cover.isTime(LocalDate.of(2027, 2, 21))); assertTrue(Cover.isTime(LocalDate.of(2027, 2, 22))); assertFalse(Cover.isTime(LocalDate.of(2027, 3, 1)))

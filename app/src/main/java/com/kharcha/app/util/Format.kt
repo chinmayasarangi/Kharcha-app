@@ -16,7 +16,7 @@ object Fmt {
 
     private val whole = NumberFormat.getNumberInstance(inLocale).apply { maximumFractionDigits = 0 }
     private val twoDp = NumberFormat.getNumberInstance(inLocale).apply {
-        minimumFractionDigits = 0; maximumFractionDigits = 2
+        minimumFractionDigits = 2; maximumFractionDigits = 2
     }
 
     /** ₹1,23,456 (Indian grouping). */

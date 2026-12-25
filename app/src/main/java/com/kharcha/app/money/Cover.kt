@@ -43,7 +43,7 @@ class Cover(
     /** Null when the account that pays the bills is gone. */
     val payer: Account?, val banks: List<CoverBank>,
     /** This month's card spending that [payer] pays itself, and what has no category yet. */
-    val direct: Double, val unsorted: Double,
+    val directPayments: List<Txn>, val unsortedPayments: List<Txn>,
     /** Main categories whose pot was deleted or archived. */
     val lostPot: List<Category>,
     /** Main categories added since the user last looked at the mapping. */
@@ -51,6 +51,8 @@ class Cover(
     val moves: List<CoverMove>, val today: LocalDate,
 ) {
     val total: Double get() = round(banks.sumOf { it.total })
+    val direct: Double get() = round(directPayments.sumOf { it.amount })
+    val unsorted: Double get() = round(unsortedPayments.sumOf { it.amount })
     /** The last 7 days of the month, when it is time to move the money. */
     val time: Boolean get() = isTime(today)
 
@@ -67,7 +69,9 @@ class Cover(
         /** [ledger]: what each recorded transfer (uid) was for, by category. */
         fun of(b: Books, plan: CoverPlan, ledger: Map<String, Map<String, Double>>): Cover {
             val cats = b.categories.associateBy { it.id }; val byUid = b.categories.associateBy { it.uid }
-            val live = b.live.filter { it.type != AccountType.CREDIT_CARD }.associateBy { it.uid }
+            val live = b.live.filter { it.type == AccountType.BANK }.associateBy { it.uid }
+            // 1.6.0 suggested meal coupons too. They count as "no transfer".
+            val wallets = b.live.filter { it.type == AccountType.WALLET }.map { it.uid }.toSet()
             val payer = live[plan.payer]
             fun mine(t: Txn) = t.owner.isEmpty() || t.owner == b.me
             fun key(t: Txn) = (cats[t.subCategoryId] ?: cats[t.categoryId])?.uid.orEmpty()
@@ -98,9 +102,9 @@ class Cover(
             val tops = b.categories.filter { it.parentId == null && it.type == TxnType.EXPENSE && !it.archived }
             return Cover(
                 payer, banks,
-                direct = round(month.filter { key(it).isNotEmpty() && pot(key(it)) == null }.sumOf { it.amount }),
-                unsorted = round(month.filter { key(it).isEmpty() }.sumOf { it.amount }),
-                lostPot = tops.filter { c -> (listOf(c) + b.categories.filter { it.parentId == c.id }).any { s -> plan.links[s.uid].let { !it.isNullOrEmpty() && it !in live } } },
+                directPayments = month.filter { key(it).isNotEmpty() && pot(key(it)) == null }.sortedByDescending { it.timestamp },
+                unsortedPayments = month.filter { key(it).isEmpty() }.sortedByDescending { it.timestamp },
+                lostPot = tops.filter { c -> (listOf(c) + b.categories.filter { it.parentId == c.id }).any { s -> plan.links[s.uid].let { !it.isNullOrEmpty() && it !in live && it !in wallets } } },
                 undecided = tops.filter { it.uid !in plan.links },
                 moves = moves, today = b.today,
             )

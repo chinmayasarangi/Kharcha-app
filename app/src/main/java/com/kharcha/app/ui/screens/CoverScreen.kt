@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.kharcha.app.data.Account
 import com.kharcha.app.data.Category
+import com.kharcha.app.data.Txn
 import com.kharcha.app.data.TxnType
 import com.kharcha.app.money.Cover
 import com.kharcha.app.money.CoverBank
@@ -108,23 +109,18 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
                             Icon(if (shown) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (shown) "Hide payments" else "Show payments", tint = MaterialTheme.colorScheme.outline)
                         }
                         if (shown) plan.cover?.let { p ->
-                            val list = Cover.payments(m.books, p, r)
-                            list.take(MAX_SHOWN).forEach { t ->
-                                Row(Modifier.fillMaxWidth().clickable { nav.navigate(Routes.txn(id = t.id)) }.padding(start = 12.dp, top = 5.dp, bottom = 5.dp)) {
-                                    Text("${Fmt.date(t.timestamp)} · ${t.merchant.ifBlank { "Card payment" }}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                    Text(Fmt.money(t.amount), style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                            if (list.size > MAX_SHOWN) Text("and ${list.size - MAX_SHOWN} more", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodySmall)
+                            Payments(Cover.payments(m.books, p, r), m, nav)
                         }
                     }
                 }
             }
             item {
                 SectionCard {
-                    Line("Paid from ${c.payer.name} itself this month", Fmt.money(c.direct))
+                    Line("Paid from ${c.payer.name} itself this month", Fmt.money(c.direct), open = if (c.directPayments.isEmpty()) null else open == DIRECT) { open = if (open == DIRECT) null else DIRECT }
+                    if (open == DIRECT) Payments(c.directPayments, m, nav)
                     if (c.unsorted >= 1) {
-                        Line("Card payments with no category", Fmt.money(c.unsorted), AppColors.expense)
+                        Line("Card payments with no category", Fmt.money(c.unsorted), AppColors.expense, open == UNSORTED) { open = if (open == UNSORTED) null else UNSORTED }
+                        if (open == UNSORTED) Payments(c.unsortedPayments, m, nav)
                         Text("Give them a category first, so the right pot pays.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -164,11 +160,33 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
 }
 
 private const val MAX_SHOWN = 30
+/** Which list is open, next to the ids of pots. */
+private const val DIRECT = -1L
+private const val UNSORTED = -2L
+
+/** [open]: whether the payments behind it are shown; null when there are none. */
+@Composable
+private fun Line(label: String, value: String, color: Color = Color.Unspecified, open: Boolean?, onClick: () -> Unit) =
+    Row(Modifier.fillMaxWidth().clickable(enabled = open != null, onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = color)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = color)
+        if (open != null) Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (open) "Hide payments" else "Show payments", tint = MaterialTheme.colorScheme.outline)
+    }
 
 @Composable
-private fun Line(label: String, value: String, color: Color = Color.Unspecified) = Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = color)
-    Text(value, style = MaterialTheme.typography.bodyMedium, color = color)
+private fun Payments(list: List<Txn>, m: Money, nav: NavHostController) {
+    val cats = remember(m) { m.books.categories.associateBy { it.id } }
+    list.take(MAX_SHOWN).forEach { t ->
+        Row(Modifier.fillMaxWidth().clickable { nav.navigate(Routes.txn(id = t.id)) }.padding(start = 12.dp, top = 5.dp, bottom = 5.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("${Fmt.date(t.timestamp)} · ${t.merchant.ifBlank { "Card payment" }}", style = MaterialTheme.typography.bodySmall)
+                val what = listOfNotNull(cats[t.categoryId]?.name, cats[t.subCategoryId]?.name).distinct().joinToString(" · ")
+                if (what.isNotEmpty()) Text(what, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(Fmt.money(t.amount), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (list.size > MAX_SHOWN) Text("and ${list.size - MAX_SHOWN} more", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
