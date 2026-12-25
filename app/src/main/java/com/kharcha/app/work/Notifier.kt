@@ -24,7 +24,7 @@ object Notifier {
     const val CH_HOUSEHOLD = "household"
     const val CH_MONEY = "money"
     const val EXTRA_ROUTE = "route"
-    private val routeRx = Regex("sync|detected|home|bills|forecast|regular|checks|split|(account|loan|category)/\\d{1,18}")
+    private val routeRx = Regex("sync|detected|home|bills|forecast|regular|checks|split|cover|(account|loan|category)/\\d{1,18}")
 
     /** The screen a notification asked for. Other apps can start the app too, so only the routes used here are followed. */
     fun routeOf(intent: android.content.Intent?): String? =

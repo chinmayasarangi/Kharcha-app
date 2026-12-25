@@ -130,6 +130,7 @@ class AlertsStayHereTest {
 
     @Test fun otherAppsCannotSteerNavigation() {
         fun route(r: String) = Notifier.routeOf(Intent().putExtra(Notifier.EXTRA_ROUTE, r))
+        assertEquals("cover", route("cover"))
         assertEquals("account/12", route("account/12")); assertEquals("home", route("home"))
         listOf("alerts", "txn?amount=5", "account/x", "nowhere", "home\n", "../more").forEach { assertNull(it, route(it)) }
     }

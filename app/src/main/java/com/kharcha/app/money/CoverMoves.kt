@@ -11,7 +11,7 @@ import java.util.UUID
 import kotlin.math.abs
 
 /**
- * Records money moved from pots to the account that pays the card bills. The bank reports the same transfer by SMS, as one
+ * Records money moved from pots to the account that paid for them, by card or directly. The bank reports the same transfer by SMS, as one
  * amount for all pots of a bank account, so what it reported is put together with what was recorded here, whichever came first.
  */
 object CoverMoves {
@@ -67,7 +67,7 @@ object CoverMoves {
         if (rows.isEmpty()) return emptyList()
         val id = UUID.randomUUID().toString()
         val parts = rows.mapIndexed { i, (row, amount) ->
-            Txn(uid = Cover.uid(id, i), type = TxnType.TRANSFER, amount = Cover.round(amount), accountId = row.pot.id, toAccountId = payer, timestamp = at, merchant = "Card bills", source = "COVER",
+            Txn(uid = Cover.uid(id, i), type = TxnType.TRANSFER, amount = Cover.round(amount), accountId = row.pot.id, toAccountId = payer, timestamp = at, merchant = "From pots", source = "COVER",
                 note = row.parts.filter { it.amount > 0 }.joinToString { it.name })
         }
         // First what it is for: without it, the money would only be credited to the pot.

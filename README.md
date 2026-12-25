@@ -235,6 +235,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.6.0 | Set aside for card bills: how much to move from each pot for what was spent on credit cards, with an editable mapping of categories to pots |
 | 1.6.1 | Card bills: wallets and meal coupons are no longer taken for pots; see the payments behind every amount |
 | 1.6.2 | Card bills: ignore an amount you don't want to move |
+| 1.7.0 | Move from pots: spending paid straight from the expenses account (UPI, debit card) counts too, not only credit cards |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 

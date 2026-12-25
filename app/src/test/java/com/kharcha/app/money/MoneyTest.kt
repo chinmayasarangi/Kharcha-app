@@ -355,6 +355,14 @@ class CoverTest {
         fun left(x: List<Txn>) = Cover.of(Books(accs, x, cats, emptyList(), emptyList(), "me", 1, late), plan, emptyMap(), listOf(skip))
         assertEquals(4850.0, left(t).total, 0.0); assertEquals("later spending is listed", 5100.0, left(t + pay(250.0, 1)).total, 0.0)
     }
+    @Test fun paidStraightFromTheExpensesAccount() {
+        // By card, from the expenses account, and from the bank account it is in (as an alert without a pot is booked).
+        val t = listOf(pay(1000.0, 4), pay(300.0, 4, account = 2), pay(50.0, 4, account = 1), pay(-20.0, 4, account = 2))
+        val v = cover(t); assertEquals(1330.0, v.total, 0.0); assertEquals(4, Cover.payments(Books(accs, t, cats, emptyList(), emptyList(), "me", 1, late), plan, v.banks[0].rows[0]).size)
+        assertEquals("the pot itself, another pot, another bank and cash", 0.0, cover(listOf(pay(1.0, 4, account = 9), pay(2.0, 4, account = 3), pay(4.0, 4, account = 14), pay(8.0, 4, account = 22))).total, 0.0)
+        val own = cover(listOf(pay(90.0, 15, account = 2), pay(7.0, null, account = 2))); assertEquals(0.0, own.total, 0.0); assertEquals(90.0, own.direct, 0.0); assertEquals(7.0, own.unsorted, 0.0)
+        assertEquals("a card bill isn't spending", 0.0, cover(listOf(move(late, 500.0, 2, 20))).total, 0.0)
+    }
     @Test fun theLastSevenDays() {
         assertFalse(Cover.isTime(LocalDate.of(2026, 12, 24))); assertTrue(Cover.isTime(LocalDate.of(2026, 12, 25)))
         assertFalse(Cover.isTime(LocalDate.of(2027, 2, 21))); assertTrue(Cover.isTime(LocalDate.of(2027, 2, 22))); assertFalse(Cover.isTime(LocalDate.of(2027, 3, 1)))

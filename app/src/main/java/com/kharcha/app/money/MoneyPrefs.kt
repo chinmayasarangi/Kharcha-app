@@ -24,7 +24,7 @@ data class MoneyState(
     val alertsFrom: Long = 0,
     /** Account and card numbers from SMS that were already added once (bank, kind, last 4 digits). */
     val accountsSeen: Set<String> = emptySet(),
-    /** Which pots pay for card spending; null until the user saves it. See [Cover]. */
+    /** Which pots pay for which spending; null until the user saves it. See [Cover]. */
     val cover: CoverPlan? = null,
     /** What each transfer recorded for card bills (uid) was for: category uid -> amount. */
     val coverFor: Map<String, Map<String, Double>> = emptyMap(),

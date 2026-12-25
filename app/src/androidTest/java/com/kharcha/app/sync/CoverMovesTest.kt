@@ -91,6 +91,13 @@ class CoverMovesTest {
         move(listOf(5000.0, 0.0)); left(5000, to = " to VPA corner.store@ybl")
         assertEquals(1, moves().count { it.type == TxnType.EXPENSE }); assertEquals(6011.0, cover().total, 0.001)
     }
+    @Test fun aUpiPaymentFromTheExpensesAccountCounts() = runBlocking {
+        SmsProcessor.process(app, "AX-AXISBK-S", "Rs.500.00 debited from A/c XX4848 on 10-12-26 to VPA books@okbank. UPI Ref 3003", now, true)
+        val t = app.db.txns().all().single { it.amount == 500.0 }; assertEquals(exp, t.accountId)
+        app.repo.saveTxn(t.copy(categoryId = studies, subCategoryId = null)); assertEquals(11_511.0, cover().total, 0.001)
+        move(); assertEquals(0.0, cover().total, 0.001); left(11_511, "7"); came(11_511, "8")
+        assertEquals("the transfer is counted once", 3, moves().size); assertEquals(0.0, cover().total, 0.001); assertEquals(11_011.0, balance(exp), 0.001)
+    }
     @Test fun ignoringRecordsNothingAndCanBeUndone() = runBlocking {
         val row = cover().banks.single().rows.first { it.pot.id == study }
         CoverMoves.ignore(app, listOf(row)); assertEquals(4811.0, cover().total, 0.001); assertEquals(0, moves().size); assertEquals(9000.0, balance(study), 0.001)

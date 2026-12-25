@@ -64,7 +64,7 @@ import com.kharcha.app.ui.theme.AppColors
 import com.kharcha.app.util.Fmt
 import java.time.LocalDate
 
-/** How much to move from each pot to the account that pays the card bills. The user moves it; this keeps track. */
+/** How much to move from each pot to the account that paid, by card or directly. The user moves it; this keeps track. */
 @Composable
 fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
     val money by vm.money.collectAsStateWithLifecycle()
@@ -72,21 +72,21 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
     var ignoring by remember { mutableStateOf<CoverBank?>(null) }
     var undo by remember { mutableStateOf<CoverMove?>(null) }
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
-    ScreenScaffold(title = "Card bills", onBack = { nav.popBackStack() }) { pad ->
+    ScreenScaffold(title = "Move from pots", onBack = { nav.popBackStack() }) { pad ->
         val m = money ?: return@ScreenScaffold
         val plan by vm.app.moneyPrefs.state.collectAsStateWithLifecycle()
         val c = m.cover
         LazyColumn(Modifier.padding(pad), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (c?.payer == null) {
-                item { EmptyState(Icons.Filled.Check, if (c == null) "Set aside money for card bills" else "The account that paid your card bills is gone",
-                    "Say which pot pays for what. Kharcha then shows how much to move from each pot for what you spent on credit cards.") }
+                item { EmptyState(Icons.Filled.Check, if (c == null) "Move money from your pots" else "The account you paid from is gone",
+                    "Say which pot pays for what. Kharcha then shows how much to move from each pot for what you spent by credit card or straight from your expenses account.") }
                 item { Button(onClick = { nav.navigate("covermap") }, modifier = Modifier.fillMaxWidth()) { Text("Choose pots") } }
                 return@LazyColumn
             }
             item {
                 SectionCard {
                     Text(if (c.total > 0) "Move ${Fmt.money(c.total)} to ${c.payer.name}" else "Nothing to move now", style = MaterialTheme.typography.titleMedium)
-                    Text(if (c.total > 0) "For what you spent on credit cards, after refunds and what you already moved or ignored." else "Nothing is left from what you spent on credit cards.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (c.total > 0) "For what you spent by credit card or from ${c.payer.name}, after refunds and what you already moved or ignored." else "Your pots owe nothing for what you spent by credit card or from ${c.payer.name}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (c.lostPot.isNotEmpty() || c.undecided.isNotEmpty()) item {
@@ -121,10 +121,10 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
             }
             item {
                 SectionCard {
-                    Line("Paid from ${c.payer.name} itself this month", Fmt.money(c.direct), open = if (c.directPayments.isEmpty()) null else open == DIRECT) { open = if (open == DIRECT) null else DIRECT }
+                    Line("Not from a pot this month", Fmt.money(c.direct), open = if (c.directPayments.isEmpty()) null else open == DIRECT) { open = if (open == DIRECT) null else DIRECT }
                     if (open == DIRECT) Payments(c.directPayments, m, nav)
                     if (c.unsorted >= 1) {
-                        Line("Card payments with no category", Fmt.money(c.unsorted), AppColors.expense, open == UNSORTED) { open = if (open == UNSORTED) null else UNSORTED }
+                        Line("Payments with no category", Fmt.money(c.unsorted), AppColors.expense, open == UNSORTED) { open = if (open == UNSORTED) null else UNSORTED }
                         if (open == UNSORTED) Payments(c.unsortedPayments, m, nav)
                         Text("Give them a category first, so the right pot pays.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -200,8 +200,8 @@ private fun Payments(list: List<Txn>, m: Money, nav: NavHostController) {
     list.take(MAX_SHOWN).forEach { t ->
         Row(Modifier.fillMaxWidth().clickable { nav.navigate(Routes.txn(id = t.id)) }.padding(start = 12.dp, top = 5.dp, bottom = 5.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("${Fmt.date(t.timestamp)} · ${t.merchant.ifBlank { "Card payment" }}", style = MaterialTheme.typography.bodySmall)
-                val what = listOfNotNull(cats[t.categoryId]?.name, cats[t.subCategoryId]?.name).distinct().joinToString(" · ")
+                Text("${Fmt.date(t.timestamp)} · ${t.merchant.ifBlank { "Payment" }}", style = MaterialTheme.typography.bodySmall)
+                val what = listOfNotNull(cats[t.categoryId]?.name, cats[t.subCategoryId]?.name, m.books.byId[t.accountId]?.name).distinct().joinToString(" · ")
                 if (what.isNotEmpty()) Text(what, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(Fmt.money(t.amount), style = MaterialTheme.typography.bodySmall)
@@ -236,7 +236,7 @@ private fun IgnoreDialog(b: CoverBank, payer: String, onDismiss: () -> Unit, onS
         onDismissRequest = onDismiss, title = { Text("Ignore ${Fmt.money(Cover.round(chosen.sumOf { it.need }))}?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Takes it off the list without moving money, so $payer pays it. New card spending is still listed.")
+                Text("Takes it off the list without moving money, so $payer pays it. New spending is still listed.")
                 if (b.rows.size > 1) b.rows.forEach { r ->
                     Row(Modifier.fillMaxWidth().clickable { if (!chosen.remove(r)) chosen.add(r) }.padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${r.pot.name} ${Fmt.money(r.need)}", Modifier.weight(1f))
@@ -274,8 +274,8 @@ fun CoverMapScreen(vm: MainViewModel, nav: NavHostController) {
             saved.links.mapValues { (k, v) -> if (v.isEmpty() || v in live) v else new.links[k].orEmpty() })
         none = draft == null
     }
-    ScreenScaffold(title = "Card bill mapping", onBack = { nav.popBackStack() }) { pad ->
-        if (none) { Column(Modifier.padding(pad)) { EmptyState(Icons.Filled.Check, "Add a bank account first", "Card bills are paid from a bank account or pot.") }; return@ScreenScaffold }
+    ScreenScaffold(title = "Pot mapping", onBack = { nav.popBackStack() }) { pad ->
+        if (none) { Column(Modifier.padding(pad)) { EmptyState(Icons.Filled.Check, "Add a bank account first", "Card bills and everyday payments are paid from a bank account or pot.") }; return@ScreenScaffold }
         val d = draft ?: return@ScreenScaffold
         val b = m?.books ?: return@ScreenScaffold
         val accounts = b.accounts.associateBy { it.uid }
@@ -288,8 +288,8 @@ fun CoverMapScreen(vm: MainViewModel, nav: NavHostController) {
                 Text(if (saved == null) "Suggested from the names of your pots and categories. Tap a row to change it, then save." else "Tap a row to change which pot pays for it.",
                     Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            item { SectionCard(Modifier.clickable { payerPick = true }) { MapRow("Card bills are paid from", accounts[d.payer]?.name.orEmpty(), false) } }
-            item { SectionTitle("Card spending on") }
+            item { SectionCard(Modifier.clickable { payerPick = true }) { MapRow("Expenses account (pays card bills too)", accounts[d.payer]?.name.orEmpty(), false) } }
+            item { SectionTitle("Spending on") }
             items(cats.filter { it.parentId == null }, key = { it.id }) { top ->
                 val subs = cats.filter { it.parentId == top.id }
                 val own = subs.filter { it.uid in d.links }
@@ -312,7 +312,7 @@ fun CoverMapScreen(vm: MainViewModel, nav: NavHostController) {
                 if (saved != null) TextButton(onClick = { again = true }, modifier = Modifier.fillMaxWidth()) { Text("Suggest again") }
             }
         }
-        if (payerPick) PickDialog("Card bills are paid from", CoverMatch.sources(b.accounts), d.payer, emptyList(), { payerPick = false }) { payerPick = false; it?.let { uid -> draft = d.copy(payer = uid) } }
+        if (payerPick) PickDialog("Expenses account (pays card bills too)", CoverMatch.sources(b.accounts), d.payer, emptyList(), { payerPick = false }) { payerPick = false; it?.let { uid -> draft = d.copy(payer = uid) } }
         picking?.let { c ->
             val extra = listOfNotNull(if (c.parentId != null) null to "Same as its main category" else null, "" to "No transfer")
             PickDialog(c.name, CoverMatch.sources(b.accounts).filter { it.uid != d.payer }, d.links[c.uid], extra, { picking = null }) { picking = null; set(c, it) }

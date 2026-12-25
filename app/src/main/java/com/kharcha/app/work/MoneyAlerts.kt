@@ -36,7 +36,7 @@ object MoneyAlerts {
         }
         m.cover?.takeIf { it.time && it.total > 0 && it.payer != null }?.let { c ->
             out += Alert("cover|${java.time.YearMonth.from(c.today)}", "Move ${Fmt.money(c.total)} to ${c.payer!!.name}",
-                "For card bills: " + c.banks.joinToString { "${Fmt.money(it.total)} from ${it.account.name}" } + ".", "cover")
+                "For what your pots should pay: " + c.banks.joinToString { "${Fmt.money(it.total)} from ${it.account.name}" } + ".", "cover")
         }
         return out
     }

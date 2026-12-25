@@ -9,15 +9,15 @@ import com.kharcha.app.util.Fmt
 import java.time.LocalDate
 import kotlin.math.abs
 
-/** Which pot pays for which category's credit card spending. Accounts and categories are given by uid. */
+/** Which pot pays for which category's spending, by credit card or straight from [payer]. Accounts and categories are given by uid. */
 data class CoverPlan(
-    /** The account card bills are paid from. */
+    /** The account that card bills and everyday payments are paid from. */
     val payer: String,
     /** Category -> pot. Blank: nothing to move, [payer] pays it itself. A sub-category that isn't here follows its main category. */
     val links: Map<String, String> = emptyMap(),
     /** Categories the user set by hand; a new suggestion leaves them alone. */
     val chosen: Set<String> = emptySet(),
-    /** Card spending counts from this moment. */
+    /** Spending counts from this moment. */
     val from: Long = 0,
 )
 
@@ -47,7 +47,7 @@ class CoverMove(val id: String, val parts: List<Txn>) {
 class Cover(
     /** Null when the account that pays the bills is gone. */
     val payer: Account?, val banks: List<CoverBank>,
-    /** This month's card spending that [payer] pays itself, and what has no category yet. */
+    /** This month's spending that [payer] pays itself, and what has no category yet. */
     val directPayments: List<Txn>, val unsortedPayments: List<Txn>,
     /** Main categories whose pot was deleted or archived. */
     val lostPot: List<Category>,
@@ -79,6 +79,7 @@ class Cover(
             val wallets = b.live.filter { it.type == AccountType.WALLET }.map { it.uid }.toSet()
             val payer = live[plan.payer]
             fun mine(t: Txn) = t.owner.isEmpty() || t.owner == b.me
+            val pays = pays(b, plan)
             fun key(t: Txn) = (cats[t.subCategoryId] ?: cats[t.categoryId])?.uid.orEmpty()
             fun link(key: String): String {
                 val c = byUid[key] ?: return ""
@@ -86,7 +87,7 @@ class Cover(
             }
             fun pot(key: String): Account? = link(key).let { l -> if (l.isEmpty() || l == plan.payer) null else live[l] }
 
-            val spent = b.txns.filter { it.type == TxnType.EXPENSE && it.timestamp >= plan.from && b.isCard(it.accountId) && mine(it) }
+            val spent = b.txns.filter(pays)
             val left = LinkedHashMap<String, Double>()
             for (t in spent) left.merge(key(t), t.amount, Double::plus)
             val moves = moves(b.txns.filter(::mine)); val credit = HashMap<Long, Double>()
@@ -122,13 +123,20 @@ class Cover(
             return if (abs(sum) < 0.005) emptyMap() else row.parts.associate { it.key to it.amount * amount / sum }
         }
 
-        /** The card payments behind [row] since [plan] began, newest first. */
+        /**
+         * Which payments [plan] is about: by credit card, whose bill the payer pays later, or from the payer directly. An alert only
+         * names the bank account the payer is in, so what was left there counts too. What was paid from a pot is settled already.
+         */
+        private fun pays(b: Books, plan: CoverPlan): (Txn) -> Boolean {
+            val payer = b.live.firstOrNull { it.uid == plan.payer }?.id
+            val direct = if (payer == null) emptySet() else setOf(payer, b.root(payer))
+            return { t -> t.type == TxnType.EXPENSE && t.timestamp >= plan.from && (b.isCard(t.accountId) || t.accountId in direct) && (t.owner.isEmpty() || t.owner == b.me) }
+        }
+
+        /** The payments behind [row] since [plan] began, newest first. */
         fun payments(b: Books, plan: CoverPlan, row: CoverRow): List<Txn> {
             val keys = row.parts.map { it.key }.toSet(); val cats = b.categories.associateBy { it.id }
-            return b.txns.filter { t ->
-                t.type == TxnType.EXPENSE && t.timestamp >= plan.from && b.isCard(t.accountId) && (t.owner.isEmpty() || t.owner == b.me) &&
-                    (cats[t.subCategoryId] ?: cats[t.categoryId])?.uid in keys
-            }.sortedByDescending { it.timestamp }
+            return b.txns.filter(pays(b, plan)).filter { t -> (cats[t.subCategoryId] ?: cats[t.categoryId])?.uid in keys }.sortedByDescending { it.timestamp }
         }
     }
 }
