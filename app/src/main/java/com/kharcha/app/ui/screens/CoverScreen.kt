@@ -13,6 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Icon
@@ -45,6 +47,7 @@ import com.kharcha.app.money.CoverMatch
 import com.kharcha.app.money.CoverMove
 import com.kharcha.app.money.CoverMoves
 import com.kharcha.app.money.CoverPlan
+import com.kharcha.app.money.CoverRow
 import com.kharcha.app.money.Money
 import com.kharcha.app.ui.MainViewModel
 import com.kharcha.app.ui.Routes
@@ -66,6 +69,7 @@ import java.time.LocalDate
 fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
     val money by vm.money.collectAsStateWithLifecycle()
     var moving by remember { mutableStateOf<CoverBank?>(null) }
+    var ignoring by remember { mutableStateOf<CoverBank?>(null) }
     var undo by remember { mutableStateOf<CoverMove?>(null) }
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
     ScreenScaffold(title = "Card bills", onBack = { nav.popBackStack() }) { pad ->
@@ -82,7 +86,7 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
             item {
                 SectionCard {
                     Text(if (c.total > 0) "Move ${Fmt.money(c.total)} to ${c.payer.name}" else "Nothing to move now", style = MaterialTheme.typography.titleMedium)
-                    Text(if (c.total > 0) "For what you spent on credit cards, after refunds and what you already moved." else "Your pots have covered what you spent on credit cards.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (c.total > 0) "For what you spent on credit cards, after refunds and what you already moved or ignored." else "Nothing is left from what you spent on credit cards.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (c.lostPot.isNotEmpty() || c.undecided.isNotEmpty()) item {
@@ -93,10 +97,7 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
             }
             items(c.banks, key = { it.account.id }) { b ->
                 SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${b.account.name} ${Fmt.money(b.total)}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { moving = b }) { Text("Moved") }
-                    }
+                    Text("${b.account.name} ${Fmt.money(b.total)}", style = MaterialTheme.typography.titleMedium)
                     b.rows.forEach { r ->
                         val shown = open == r.pot.id
                         Row(Modifier.fillMaxWidth().clickable { open = if (shown) null else r.pot.id }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -111,6 +112,10 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
                         if (shown) plan.cover?.let { p ->
                             Payments(Cover.payments(m.books, p, r), m, nav)
                         }
+                    }
+                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { ignoring = b }, modifier = Modifier.weight(1f)) { Text("Ignore") }
+                        Button(onClick = { moving = b }, modifier = Modifier.weight(1f)) { Text("Moved") }
                     }
                 }
             }
@@ -141,14 +146,30 @@ fun CoverScreen(vm: MainViewModel, nav: NavHostController) {
                     }
                 }
             }
+            val ignored = c.skips.filter { !Fmt.toDate(it.at).isBefore(c.today.withDayOfMonth(1).minusDays(7)) }
+            if (ignored.isNotEmpty()) {
+                item { SectionTitle("Ignored") }
+                items(ignored, key = { it.id }) { s ->
+                    SectionCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(Fmt.money(s.total), fontWeight = FontWeight.SemiBold)
+                                Text("${s.pots.keys.joinToString { p -> m.books.accounts.firstOrNull { it.uid == p }?.name.orEmpty() }} · ${Fmt.date(s.at)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { CoverMoves.undoIgnore(vm.app, s) }) { Text("Undo") }
+                        }
+                    }
+                }
+            }
             item {
-                Text("Move the money in your bank's app. Kharcha only keeps track of it. What you don't move stays on this list next month.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Move the money in your bank's app. Kharcha only keeps track of it. What you neither move nor ignore stays on this list next month.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(onClick = { nav.navigate("covermap") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Change which pot pays") }
             }
         }
         val b = moving
         if (b != null && c != null) MovedDialog(b, c, onDismiss = { moving = null }) { amounts -> moving = null; vm.io { CoverMoves.moved(vm.app, c, b, amounts) } }
     }
+    ignoring?.let { b -> IgnoreDialog(b, money?.cover?.payer?.name.orEmpty(), onDismiss = { ignoring = null }) { rows -> ignoring = null; CoverMoves.ignore(vm.app, rows) } }
     undo?.let { mv ->
         AlertDialog(
             onDismissRequest = { undo = null }, title = { Text("Undo ${Fmt.money(mv.total)}?") },
@@ -204,6 +225,28 @@ private fun MovedDialog(b: CoverBank, c: Cover, onDismiss: () -> Unit, onSave: (
             }
         },
         confirmButton = { TextButton(onClick = { onSave(values) }, enabled = ok) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun IgnoreDialog(b: CoverBank, payer: String, onDismiss: () -> Unit, onSave: (List<CoverRow>) -> Unit) {
+    val chosen = remember(b) { mutableStateListOf(*b.rows.toTypedArray()) }
+    AlertDialog(
+        onDismissRequest = onDismiss, title = { Text("Ignore ${Fmt.money(Cover.round(chosen.sumOf { it.need }))}?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Takes it off the list without moving money, so $payer pays it. New card spending is still listed.")
+                if (b.rows.size > 1) b.rows.forEach { r ->
+                    Row(Modifier.fillMaxWidth().clickable { if (!chosen.remove(r)) chosen.add(r) }.padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${r.pot.name} ${Fmt.money(r.need)}", Modifier.weight(1f))
+                        Icon(if (r in chosen) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked, if (r in chosen) "Will be ignored" else "Stays on the list",
+                            tint = if (r in chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(chosen.toList()) }, enabled = chosen.isNotEmpty()) { Text("Ignore") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

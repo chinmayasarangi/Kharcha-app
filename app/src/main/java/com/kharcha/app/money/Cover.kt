@@ -33,6 +33,11 @@ class CoverBank(val account: Account, val rows: List<CoverRow>) {
     val total: Double get() = Cover.round(rows.sumOf { it.need })
 }
 
+/** Amounts the user chose not to move: pot (uid) -> category -> amount. Nothing is recorded; they are only left off the list. */
+data class CoverSkip(val id: String, val at: Long, val pots: Map<String, Map<String, Double>>) {
+    val total: Double get() = Cover.round(pots.values.sumOf { it.values.sum() })
+}
+
 /** Transfers recorded together for one bank account. */
 class CoverMove(val id: String, val parts: List<Txn>) {
     val total: Double get() = Cover.round(parts.sumOf { it.amount })
@@ -48,7 +53,7 @@ class Cover(
     val lostPot: List<Category>,
     /** Main categories added since the user last looked at the mapping. */
     val undecided: List<Category>,
-    val moves: List<CoverMove>, val today: LocalDate,
+    val moves: List<CoverMove>, val skips: List<CoverSkip>, val today: LocalDate,
 ) {
     val total: Double get() = round(banks.sumOf { it.total })
     val direct: Double get() = round(directPayments.sumOf { it.amount })
@@ -67,7 +72,7 @@ class Cover(
             .map { (id, l) -> CoverMove(id, l.sortedBy { it.uid }) }.sortedByDescending { it.timestamp }
 
         /** [ledger]: what each recorded transfer (uid) was for, by category. */
-        fun of(b: Books, plan: CoverPlan, ledger: Map<String, Map<String, Double>>): Cover {
+        fun of(b: Books, plan: CoverPlan, ledger: Map<String, Map<String, Double>>, skips: List<CoverSkip> = emptyList()): Cover {
             val cats = b.categories.associateBy { it.id }; val byUid = b.categories.associateBy { it.uid }
             val live = b.live.filter { it.type == AccountType.BANK }.associateBy { it.uid }
             // 1.6.0 suggested meal coupons too. They count as "no transfer".
@@ -91,6 +96,7 @@ class Cover(
                 if (what != null && abs(sum) >= 0.005) what.forEach { (k, v) -> left.merge(k, -v * t.amount / sum, Double::plus) }
                 else credit.merge(t.accountId, t.amount, Double::plus)
             }
+            for (s in skips) for (parts in s.pots.values) for ((k, v) in parts) left.merge(k, -v, Double::plus)
             val rows = left.entries.filter { abs(it.value) >= 0.005 }.mapNotNull { (k, v) -> pot(k)?.let { p -> p to CoverPart(k, byUid[k]?.name.orEmpty(), round(v)) } }
                 .groupBy({ it.first.id }, { it.second }).map { (id, parts) ->
                     CoverRow(b.byId.getValue(id), round(parts.sumOf { it.amount } - (credit[id] ?: 0.0)), parts.sortedByDescending { it.amount }, b.balances[id] ?: 0.0)
@@ -106,7 +112,7 @@ class Cover(
                 unsortedPayments = month.filter { key(it).isEmpty() }.sortedByDescending { it.timestamp },
                 lostPot = tops.filter { c -> (listOf(c) + b.categories.filter { it.parentId == c.id }).any { s -> plan.links[s.uid].let { !it.isNullOrEmpty() && it !in live && it !in wallets } } },
                 undecided = tops.filter { it.uid !in plan.links },
-                moves = moves, today = b.today,
+                moves = moves, skips = skips.sortedByDescending { it.at }, today = b.today,
             )
         }
 

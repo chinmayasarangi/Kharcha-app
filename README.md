@@ -234,6 +234,7 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.5.4 | Full names from UPI addresses ("C Verma", not "C"); QR codes without a name are told apart by their address |
 | 1.6.0 | Set aside for card bills: how much to move from each pot for what was spent on credit cards, with an editable mapping of categories to pots |
 | 1.6.1 | Card bills: wallets and meal coupons are no longer taken for pots; see the payments behind every amount |
+| 1.6.2 | Card bills: ignore an amount you don't want to move |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 

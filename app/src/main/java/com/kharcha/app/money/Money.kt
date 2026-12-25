@@ -22,7 +22,7 @@ class Money(val books: Books, val safe: Safe, val outlook: Outlook, val regulars
                 b, Forecast.safe(b, regulars, s.counted), Forecast.outlook(b, regulars), regulars,
                 Unusual.find(b, regulars, duplicates, toPerson, s.regulars).filter { it.id !in s.dismissed },
                 SalarySplit.suggest(b, s.plan)?.takeIf { it.salary.uid != s.splitDone && it.open },
-                s.cover?.let { Cover.of(b, it, s.coverFor) },
+                s.cover?.let { Cover.of(b, it, s.coverFor, s.coverSkips) },
             )
         }
 

@@ -349,12 +349,18 @@ class CoverTest {
     @Test fun aNumberAfterTheNameIsNotItsPurpose() =
         assertEquals(mapOf("c1" to "a2"), CoverMatch.suggest(listOf(a(1, "ICICI Expenses"), a(2, "BOB Music - 0011")), listOf(c(1, "Music Lessons"), c(2, "Trekking")), emptyList(), "a1"))
     @Test fun paiseHaveTwoDigits() { assertEquals("4,570.10", Fmt.money(4570.1).drop(1)); assertEquals("572", Fmt.money(572.0).drop(1)) }
+    @Test fun ignoredAmountsStayOffTheList() {
+        val t = listOf(pay(6000.0, 1), pay(4850.0, 2, 3)); val music = cover(t).banks[0].rows.first { it.pot.id == 5L }
+        val skip = CoverSkip("s", 1, mapOf("a5" to Cover.share(music, music.need))); assertEquals(6000.0, skip.total, 0.0)
+        fun left(x: List<Txn>) = Cover.of(Books(accs, x, cats, emptyList(), emptyList(), "me", 1, late), plan, emptyMap(), listOf(skip))
+        assertEquals(4850.0, left(t).total, 0.0); assertEquals("later spending is listed", 5100.0, left(t + pay(250.0, 1)).total, 0.0)
+    }
     @Test fun theLastSevenDays() {
         assertFalse(Cover.isTime(LocalDate.of(2026, 12, 24))); assertTrue(Cover.isTime(LocalDate.of(2026, 12, 25)))
         assertFalse(Cover.isTime(LocalDate.of(2027, 2, 21))); assertTrue(Cover.isTime(LocalDate.of(2027, 2, 22))); assertFalse(Cover.isTime(LocalDate.of(2027, 3, 1)))
     }
     @Test fun isSavedAndReadBack() {
-        val s = MoneyState(cover = plan.copy(chosen = setOf("c1")), coverFor = mapOf("cover:m:0" to mapOf("c1" to 5.5)), coverNot = setOf("x"))
+        val s = MoneyState(cover = plan.copy(chosen = setOf("c1")), coverFor = mapOf("cover:m:0" to mapOf("c1" to 5.5)), coverNot = setOf("x"), coverSkips = listOf(CoverSkip("s", 7, mapOf("a5" to mapOf("c1" to 2.5)))))
         assertEquals(s, MoneyState.read(org.json.JSONObject(s.json().toString()))); assertNull(MoneyState.read(org.json.JSONObject("{}")).cover)
     }
 }

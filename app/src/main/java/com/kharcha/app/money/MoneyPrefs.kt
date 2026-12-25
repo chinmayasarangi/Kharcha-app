@@ -30,6 +30,7 @@ data class MoneyState(
     val coverFor: Map<String, Map<String, Double>> = emptyMap(),
     /** Bank alerts of transfers the user said aren't for card bills. */
     val coverNot: Set<String> = emptySet(),
+    val coverSkips: List<CoverSkip> = emptyList(),
 ) {
     fun json(): JSONObject = JSONObject()
         .put("counted", counted?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
@@ -39,9 +40,13 @@ data class MoneyState(
         .put("accountsSeen", JSONArray(accountsSeen.toList()))
         .put("cover", cover?.let { JSONObject().put("payer", it.payer).put("links", JSONObject(it.links)).put("chosen", JSONArray(it.chosen.toList())).put("from", it.from) } ?: JSONObject.NULL)
         .put("coverFor", JSONObject().apply { coverFor.forEach { (k, v) -> put(k, JSONObject(v)) } }).put("coverNot", JSONArray(coverNot.toList()))
+        .put("coverSkips", JSONArray().apply { coverSkips.forEach { s -> put(JSONObject().put("id", s.id).put("at", s.at).put("pots", JSONObject().apply { s.pots.forEach { (k, v) -> put(k, JSONObject(v)) } })) } })
 
     companion object {
         private fun JSONArray?.set(): Set<String> = this?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
+
+        private fun JSONObject?.amounts(): Map<String, Map<String, Double>> =
+            this?.let { m -> m.keys().asSequence().associateWith { k -> m.getJSONObject(k).let { v -> v.keys().asSequence().associateWith { v.getDouble(it) } } } } ?: emptyMap()
 
         fun read(o: JSONObject) = MoneyState(
             counted = if (o.isNull("counted")) null else o.optJSONArray("counted").set(),
@@ -53,8 +58,9 @@ data class MoneyState(
             cover = o.optJSONObject("cover")?.let { c ->
                 CoverPlan(c.getString("payer"), c.getJSONObject("links").let { l -> l.keys().asSequence().associateWith { l.getString(it) } }, c.optJSONArray("chosen").set(), c.optLong("from"))
             },
-            coverFor = o.optJSONObject("coverFor")?.let { m -> m.keys().asSequence().associateWith { k -> m.getJSONObject(k).let { v -> v.keys().asSequence().associateWith { v.getDouble(it) } } } } ?: emptyMap(),
+            coverFor = o.optJSONObject("coverFor").amounts(),
             coverNot = o.optJSONArray("coverNot").set(),
+            coverSkips = o.optJSONArray("coverSkips")?.let { a -> (0 until a.length()).map { i -> a.getJSONObject(i).let { CoverSkip(it.getString("id"), it.getLong("at"), it.optJSONObject("pots").amounts()) } } } ?: emptyList(),
         )
     }
 }

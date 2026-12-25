@@ -26,6 +26,15 @@ object CoverMoves {
         tidy(app)
     }
 
+    /** The user won't move [rows] this time. Later spending is listed as usual. */
+    fun ignore(app: KharchaApp, rows: List<CoverRow>) {
+        if (rows.isEmpty()) return
+        val skip = CoverSkip(UUID.randomUUID().toString(), System.currentTimeMillis(), rows.associate { it.pot.uid to Cover.share(it, it.need) })
+        app.moneyPrefs.update { it.copy(coverSkips = it.coverSkips + skip) }
+    }
+
+    fun undoIgnore(app: KharchaApp, skip: CoverSkip) = app.moneyPrefs.update { s -> s.copy(coverSkips = s.coverSkips.filter { it.id != skip.id }) }
+
     /** Puts bank alerts and recorded transfers together, and recognises a transfer the bank reported before the user said so. */
     suspend fun check(app: KharchaApp) = lock.withLock { if (app.moneyPrefs.state.value.cover != null) tidy(app) }
 
@@ -42,7 +51,7 @@ object CoverMoves {
     suspend fun expects(app: KharchaApp, account: Long?, amount: Double, at: Long): Boolean {
         val s = app.moneyPrefs.state.value
         val plan = s.cover ?: return false
-        val b = books(app); val cover = Cover.of(b, plan, s.coverFor)
+        val b = books(app); val cover = Cover.of(b, plan, s.coverFor, s.coverSkips)
         val payer = cover.payer ?: return false
         val from = b.root(account ?: return false)
         if (from == b.root(payer.id)) return false
@@ -107,7 +116,7 @@ object CoverMoves {
         // The bank reported a transfer of exactly what was to be moved.
         for (t in reported().filter { it.type == TxnType.TRANSFER && it.smsRef !in app.moneyPrefs.state.value.coverNot }) {
             val s = app.moneyPrefs.state.value
-            val cover = Cover.of(books(app), plan, s.coverFor)
+            val cover = Cover.of(books(app), plan, s.coverFor, s.coverSkips)
             val payer = cover.payer ?: return
             if (root(t.toAccountId) != root(payer.id)) continue
             val bank = cover.banks.firstOrNull { it.account.id == root(t.accountId) && it.account.id != root(payer.id) } ?: continue

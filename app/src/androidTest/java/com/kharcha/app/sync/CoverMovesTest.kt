@@ -32,7 +32,7 @@ class CoverMovesTest {
     private var studies = 0L; private var shop = 0L
 
     private suspend fun clear() {
-        app.moneyPrefs.update { it.copy(cover = null, coverFor = emptyMap(), coverNot = emptySet()) }
+        app.moneyPrefs.update { it.copy(cover = null, coverFor = emptyMap(), coverNot = emptySet(), coverSkips = emptyList()) }
         app.db.txns().clear(); app.db.pending().clear(); app.repo.notes.clear()
         app.db.accounts().all().filter { it.name.startsWith("Cov") }.forEach { app.db.accounts().delete(it) }
         app.db.categories().all().filter { it.name.startsWith("Cov") }.forEach { app.repo.deleteCategory(it) }
@@ -90,6 +90,11 @@ class CoverMovesTest {
     @Test fun aRoundPaymentToAShopIsNotTakenForTheTransfer() = runBlocking {
         move(listOf(5000.0, 0.0)); left(5000, to = " to VPA corner.store@ybl")
         assertEquals(1, moves().count { it.type == TxnType.EXPENSE }); assertEquals(6011.0, cover().total, 0.001)
+    }
+    @Test fun ignoringRecordsNothingAndCanBeUndone() = runBlocking {
+        val row = cover().banks.single().rows.first { it.pot.id == study }
+        CoverMoves.ignore(app, listOf(row)); assertEquals(4811.0, cover().total, 0.001); assertEquals(0, moves().size); assertEquals(9000.0, balance(study), 0.001)
+        CoverMoves.undoIgnore(app, cover().skips.single()); assertEquals(11_011.0, cover().total, 0.001)
     }
     @Test fun otherAmountsAreLeftAlone() = runBlocking {
         left(700); came(700); assertEquals(1, moves().size); assertEquals("SMS", moves().single().source); assertEquals(11_011.0, cover().total, 0.001)

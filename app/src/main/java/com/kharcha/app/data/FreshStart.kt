@@ -31,7 +31,7 @@ object FreshStart {
         app.repo.notes.clear()
         app.bankBalances.clearAll()
         // The chosen accounts and the salary plan are settings; the rest is about payments that are gone.
-        app.moneyPrefs.update { it.copy(regulars = emptyMap(), dismissed = emptySet(), notified = emptySet(), splitDone = "", alertsFrom = now, coverFor = emptyMap(), coverNot = emptySet()) }
+        app.moneyPrefs.update { it.copy(regulars = emptyMap(), dismissed = emptySet(), notified = emptySet(), splitDone = "", alertsFrom = now, coverFor = emptyMap(), coverNot = emptySet(), coverSkips = emptyList()) }
         app.getSharedPreferences("budget_alerts", Context.MODE_PRIVATE).edit().clear().apply()
         runCatching { NotificationManagerCompat.from(app).cancelAll() }
         // Also drops the erased rows from the file itself, not only from its index.
