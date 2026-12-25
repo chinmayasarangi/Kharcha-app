@@ -157,6 +157,8 @@ fun AddEditTxnScreen(
     var showTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     // Going back, which saves the changes first.
+    /** For a transfer the app joined from two messages: the one about the money arriving. */
+    var arrival by remember { mutableStateOf<com.kharcha.app.data.PendingSms?>(null) }
     var leaving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val amountFocus = remember { FocusRequester() }
@@ -201,7 +203,7 @@ fun AddEditTxnScreen(
         ready = true
     }
 
-    LaunchedEffect(txnId) { if (txnId > 0) vm.repo.getTxn(txnId)?.let { alsoFrom = vm.repo.alsoReported(it) } }
+    LaunchedEffect(txnId) { if (txnId > 0) vm.repo.getTxn(txnId)?.let { alsoFrom = vm.repo.alsoReported(it); arrival = vm.repo.arrivalOf(it) } }
 
     // The expense being paid back; a new reimbursement starts with what is still owed.
     LaunchedEffect(reimbFor) {
@@ -587,6 +589,17 @@ fun AddEditTxnScreen(
                     Text("Read from this $smsKind" + if (smsFrom.isNotEmpty()) " · $smsFrom" else "", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(smsBody, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            arrival?.let { a ->
+                com.kharcha.app.ui.components.SectionCard {
+                    Text("Money arrived · ${a.source()} · ${a.sender}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (a.body.isNotEmpty()) Text(a.body, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = {
+                        vm.io { vm.repo.splitTransfer(txnId) }
+                        nav.popBackStack()
+                    }) { Text("Not a transfer") }
+                    Text("Brings back the payment and the income as two entries.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             alsoFrom.forEach { a ->

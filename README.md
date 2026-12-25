@@ -44,6 +44,16 @@ The app follows iPhone design: Apple system colours, large titles that shrink as
 - An account you already made for that bank, with no number yet, gets the number instead of a second account. If several fit, the app asks. An account you delete is not added again.
 - Balances are not in every SMS, so you enter those yourself.
 
+## Transfers between your own accounts
+
+A debit on one of your accounts and a credit of the same amount on another become one transfer, not spending and income.
+
+- **Same bank reference in both messages:** joined, up to 4 days apart.
+- **No reference to compare:** joined within 1 hour (2 hours when a message names you), if only one pair fits and neither message names a shop or someone else.
+- **Unsure** (up to 6 hours apart, several that fit, or someone else named): Home asks "Is this a transfer between your accounts?". Until you answer, both count.
+- **Never:** different references, refunds and reversals, two pots of one account, or a payment already paid back.
+- **Wrong?** Open the transfer and tap "Not a transfer". Both entries come back and aren't joined again.
+
 ## Reimbursements
 
 When money comes back for something you paid (an office claim, a friend's share of dinner), record it against that expense instead of as income:
@@ -218,6 +228,8 @@ A debit card that isn't listed goes to the bank's own account, never to a credit
 | 1.3.4 | Less background work, for the battery |
 | 1.4.0 | The same neutral start for every user; nothing of the builder's own is in the app |
 | 1.5.0 | Bank accounts, credit cards and debit cards are added from the user's own bank SMS |
+| 1.5.1 | Two SMS about one transfer between the user's own accounts become one transfer, matched by the bank reference in both |
+| 1.5.2 | Also joins a debit and a credit of the same amount within an hour, asks when unsure, and can undo it |
 
 Built APKs are kept only on the owner's computer, in `releases/<version>/` (ignored by git).
 

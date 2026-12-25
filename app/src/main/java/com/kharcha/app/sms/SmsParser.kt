@@ -46,6 +46,10 @@ object SmsParser {
     private val last4Rx = Regex(
         """(?i)(?:a/?c|acct|account|card|ac)\s*(?:no\.?|number)?\s*(?:ending(?:\s*with)?|ending in)?\s*[:\-]?\s*[x*.\s]*(\d{3,6})"""
     )
+    /** HDFC net banking: "debited from HDFC Bank XX1234", with no word for the account. Only a masked number counts. */
+    private val bankNumberRx = Regex("""(?i)\bbank\s+[x*]+\s*(\d{3,6})\b""")
+    /** "NEFT Dr-ABCD0001234-ASHA VERMA-...": who the money went to, after the branch code. */
+    private val neftNameRx = Regex("""(?i)\b(?:NEFT|RTGS|IMPS)\s*(?:[DC]R)?\s*-\s*[a-z]{4}0[a-z0-9]{6}\s*-\s*([a-z][a-z0-9 &.']{2,60}?)\s*(?:-|$)""")
     // Card bill payments: "...debited ... towards HDFC Credit Card XX5678", "Payment of Rs 5,000 received on your SBI Card",
     // "paid to CRED". A purchase made with a card ("spent on your credit card at AMAZON") is not a bill payment.
     private val cardMentionRx = Regex("""(?i)(credit\s*card|\bcc\b|\bcard\b)""")
@@ -139,7 +143,7 @@ object SmsParser {
             else -> return null
         }
 
-        val last4 = last4Rx.find(text)?.groupValues?.get(1)?.takeLast(4) ?: ""
+        val last4 = (last4Rx.find(text) ?: bankNumberRx.find(text))?.groupValues?.get(1)?.takeLast(4) ?: ""
 
         val mentionsCard = cardMentionRx.containsMatchIn(text) && !isDebitCard(text)
         val viaCred = type == TxnType.EXPENSE && credAppRx.containsMatchIn(text)
@@ -169,7 +173,7 @@ object SmsParser {
 
     private fun extractMerchant(fullText: String, type: TxnType): String {
         val text = fullText.substring(0, boilerplateRx.find(fullText)?.range?.first ?: fullText.length)
-        for (rx in listOf(upiRefRx, billPaidRx, orderRx)) {
+        for (rx in listOf(upiRefRx, neftNameRx, billPaidRx, orderRx)) {
             rx.find(text)?.groupValues?.get(1)?.let { clean(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
         }
         vpaRx.find(text)?.let { m ->
@@ -183,13 +187,14 @@ object SmsParser {
         for (m in merchantRx.findAll(text)) {
             val cand = m.groupValues[1].trim().trimEnd('.', '-')
             if (cand.length >= 3 && !noiseMerchant.matches(cand) && cand.count { it.isLetter() } >= 3 &&
-                !cand.contains(Regex("(?i)\\b(rs|inr|transaction)\\b")) &&
+                !cand.contains(Regex("(?i)\\b(rs|inr|transaction)\\b")) && !bankNumberRx.containsMatchIn(cand) &&
                 !cand.contains(Regex("(?i)\\b(a/?c|acct|account|card)\\b"))
             ) {
                 return clean(cand)
             }
         }
-        toAccountRx.find(text)?.let { return "Transfer ••${it.groupValues[1]}" }
+        // Money received "to A/c XX1234" is the user's own account, not somebody they paid.
+        if (type != TxnType.INCOME) toAccountRx.find(text)?.let { return "Transfer ••${it.groupValues[1]}" }
         return if (type == TxnType.INCOME) "Credit" else ""
     }
 

@@ -94,6 +94,7 @@ class KharchaApp : Application() {
             val done = getSharedPreferences("migrations", MODE_PRIVATE)
             if (!done.getBoolean("pots_v1", false)) { repo.groupByBank(); done.edit().putBoolean("pots_v1", true).apply() }
             if (!done.getBoolean("sms_link_v2", false)) { repo.relinkSms(); done.edit().putBoolean("sms_link_v2", true).apply() }
+            if (!done.getBoolean("own_transfer_v1", false)) { repo.joinOwnTransfers(); done.edit().putBoolean("own_transfer_v1", true).apply() }
             // Turned on before this version, which finds accounts by itself.
             if (updated && prefs.current.smsTracking) runCatching { com.kharcha.app.sms.AccountFinder.run(this@KharchaApp, tell = false) }
             BillWorker.runChecks(this@KharchaApp, remind = false)

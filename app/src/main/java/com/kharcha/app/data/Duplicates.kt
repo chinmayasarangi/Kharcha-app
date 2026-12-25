@@ -27,6 +27,9 @@ interface DuplicateNotes {
     /** Transactions ([Duplicates.keyOf]) whose shop name or category came from a notification. */
     fun filledFromApps(): Set<String>
     fun setFilledFromApps(key: String)
+    /** For a transfer (uid) made from two alerts: fingerprint of the one about the money arriving. */
+    fun joined(transfer: String): String?
+    fun setJoined(transfer: String, arrival: String)
     /** Forgets everything, when the transactions themselves are erased. */
     fun clear()
 
@@ -39,8 +42,11 @@ class MemoryDuplicateNotes : DuplicateNotes {
     private val m = LinkedHashMap<String, String>()
     private val s = HashSet<String>()
     private val f = HashSet<String>()
+    private val t = HashMap<String, String>()
+    @Synchronized override fun joined(transfer: String) = t[transfer]
+    @Synchronized override fun setJoined(transfer: String, arrival: String) { t[transfer] = arrival }
     @Synchronized override fun filledFromApps() = f.toSet()
-    @Synchronized override fun clear() { m.clear(); s.clear(); f.clear(); changes.value++ }
+    @Synchronized override fun clear() { m.clear(); s.clear(); f.clear(); t.clear(); changes.value++ }
     @Synchronized override fun setFilledFromApps(key: String) { f += key }
     override val changes = MutableStateFlow(0)
     @Synchronized override fun merged() = m.toMap()
@@ -55,6 +61,8 @@ class SavedDuplicateNotes(context: Context) : DuplicateNotes {
     override val changes = MutableStateFlow(0)
     override fun filledFromApps() = sp.all.keys.filter { it.startsWith("f:") }.map { it.drop(2) }.toSet()
     override fun setFilledFromApps(key: String) { sp.edit().putBoolean("f:$key", true).apply() }
+    override fun joined(transfer: String) = sp.getString("t:$transfer", null)
+    override fun setJoined(transfer: String, arrival: String) { sp.edit().putString("t:$transfer", arrival).apply() }
     override fun merged() = sp.all.entries.filter { it.key.startsWith("m:") }.associate { it.key.drop(2) to it.value.toString() }
     override fun setMerged(duplicate: String, main: String) { sp.edit().putString("m:$duplicate", main).apply(); bump() }
     override fun removeMerged(duplicate: String) { sp.edit().remove("m:$duplicate").apply(); bump() }
@@ -88,6 +96,12 @@ object Duplicates {
     private val undoRx = Regex("""(?i)\b(revers(?:ed|al)|refund(?:ed)?)\b""")
 
     fun refs(body: String): Set<String> = refRx.findAll(body).map { it.groupValues[1] }.toSet()
+
+    /** A NEFT, RTGS or IMPS reference such as "ABCDH01234567890": the sender's bank code and a long number. A branch code is shorter. */
+    private val bankRefRx = Regex("""(?i)(?<![a-z0-9])(?!x{4})[a-z]{4}[a-z0-9]{2}[0-9]{8,16}(?![a-z0-9])""")
+
+    /** Every reference in [body] that both banks give for one movement of money. */
+    fun transferRefs(body: String): Set<String> = refs(body) + bankRefRx.findAll(body).map { it.value.uppercase() }
 
     /** Names the parser falls back to; they say nothing about who was paid. */
     fun vague(merchant: String) = merchant.isBlank() || merchant == "Credit" || merchant == "Refund" || merchant.startsWith("Transfer ••")

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -81,6 +82,7 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
     val categories by vm.categories.collectAsStateWithLifecycle()
     val pending by vm.pending.collectAsStateWithLifecycle()
     val duplicates by vm.duplicates.collectAsStateWithLifecycle()
+    val transfers by vm.transfers.collectAsStateWithLifecycle()
     val alerts by vm.app.alertPrefs.ui.collectAsStateWithLifecycle()
     val bills by vm.bills.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf<TxnType?>(null) }
@@ -205,6 +207,9 @@ fun HomeScreen(vm: MainViewModel, nav: NavHostController) {
             }
             if (pending.isNotEmpty()) item {
                 Banner(Icons.Filled.Sms, "${pending.size} new transaction(s) from SMS", "Review and add them") { nav.navigate("detected") }
+            }
+            if (transfers.isNotEmpty()) item {
+                Banner(Icons.Filled.SwapHoriz, "${transfers.size} possible transfer(s)", "Between your own accounts?", AppColors.transfer) { nav.navigate("transfers") }
             }
             if (duplicates.isNotEmpty()) item {
                 Banner(Icons.Filled.ContentCopy, "${duplicates.size} possible duplicate(s)", "The same payment may be counted twice", AppColors.expense) { nav.navigate("duplicates") }

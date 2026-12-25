@@ -206,6 +206,7 @@ fun AppRoot(
                 LoanEditScreen(vm, nav, e.arguments!!.getLong("id"))
             }
             composable("detected") { DetectedScreen(vm, nav) }
+            composable("transfers") { com.kharcha.app.ui.screens.TransfersScreen(vm, nav) }
             composable("duplicates") { com.kharcha.app.ui.screens.DuplicatesScreen(vm, nav) }
             composable("alerts") { com.kharcha.app.ui.screens.PaymentAlertsScreen(vm, nav) }
             composable("forecast") { com.kharcha.app.ui.screens.ForecastScreen(vm, nav) }

@@ -139,6 +139,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pending: StateFlow<List<PendingSms>> = repo.pending.stateIn(viewModelScope, lazily, emptyList())
     /** Pairs of transactions that may be one payment reported twice. */
     val duplicates: StateFlow<List<Pair<Txn, Txn>>> = repo.possibleDuplicates.stateIn(viewModelScope, lazily, emptyList())
+    /** A debit and a credit that may be one transfer between the user's own accounts. */
+    val transfers: StateFlow<List<Pair<Txn, Txn>>> = repo.possibleTransfers.stateIn(viewModelScope, lazily, emptyList())
     val bills: StateFlow<List<Bill>> = repo.bills.stateIn(viewModelScope, lazily, emptyList())
     val loans: StateFlow<List<com.kharcha.app.data.Loan>> = repo.loans.stateIn(viewModelScope, lazily, emptyList())
 

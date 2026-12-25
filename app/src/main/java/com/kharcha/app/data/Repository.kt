@@ -90,34 +90,114 @@ class Repository(
     }
 
     /**
-     * Money moved between two of the user's own accounts arrives as two SMS: a debit on one and a credit on the
-     * other. Recorded on their own they would count as spending and income. When the SMS just recorded as [id]
-     * has its other half (same amount, the opposite direction, another of the user's bank accounts, within
-     * [OWN_TRANSFER_WINDOW]), and either side names the user or says "self", the two become one transfer.
+     * Money moved between two of the user's own accounts arrives as two SMS: a debit on one and a credit on the other.
+     * Recorded on their own they would count as spending and income. When there is no doubt that the payment just recorded
+     * as [id] has its other half (see [OwnTransfers]), the two become one transfer. Returns whether they did.
      */
-    private suspend fun pairOwnTransferInTx(id: Long) {
-        val t = db.txns().get(id) ?: return
-        if (t.source != "SMS" || t.isMoneyBack || t.type == TxnType.TRANSFER) return
-        val accounts = db.accounts().all().associateBy { it.id }
-        val ownAccount = { a: Long -> accounts[a]?.let { it.type == AccountType.BANK || it.type == AccountType.WALLET } == true }
-        if (!ownAccount(t.accountId)) return
-        val other = if (t.type == TxnType.EXPENSE) TxnType.INCOME else TxnType.EXPENSE
-        val names = ownNameTokens()
-        val mine = { m: String -> val s = m.lowercase(); SELF_WORDS.any { it in s } || names.any { it in s.replace(" ", "") } }
-        val half = db.txns().between(t.timestamp - OWN_TRANSFER_WINDOW, t.timestamp + OWN_TRANSFER_WINDOW + 1)
-            .filter {
-                it.id != t.id && it.type == other && it.source == "SMS" && !it.isMoneyBack && it.reimburses.isEmpty() &&
-                    kotlin.math.abs(it.amount - t.amount) < 0.005 && it.accountId != t.accountId && ownAccount(it.accountId) &&
-                    (mine(it.merchant) || mine(t.merchant))
-            }
-            .minByOrNull { kotlin.math.abs(it.timestamp - t.timestamp) } ?: return
-        val (out, into) = if (t.type == TxnType.EXPENSE) t to half else half to t
-        listOf(out, into).forEach { db.txns().delete(it.id); tombstone(it.uid, TABLE_TXNS) }
+    private suspend fun pairOwnTransferInTx(id: Long, provenOnly: Boolean = false): Boolean {
+        val t = db.txns().get(id) ?: return false
+        val rules = ownTransferRules()
+        if (!rules.eligible(t)) return false
+        // Wide enough to also see what else the other half could belong to.
+        val all = sides(rules, db.txns().between(t.timestamp - Duplicates.REF_WINDOW, t.timestamp + Duplicates.REF_WINDOW + 1).filter { kotlin.math.abs(it.amount - t.amount) < 0.005 })
+        val me = all.firstOrNull { it.txn.id == id } ?: return false
+        val half = rules.half(me, all, provenOnly) ?: return false
+        if (t.type == TxnType.EXPENSE) joinInTx(me, half) else joinInTx(half, me)
+        return true
+    }
+
+    private suspend fun ownTransferRules() = OwnTransfers(db.accounts().all(), ownNameTokens(), notes::isSeparate)
+
+    /** The payments among [txns] that could be half a transfer: read on this phone, and not already paid back by someone. */
+    private suspend fun sides(rules: OwnTransfers, txns: List<Txn>): List<OwnTransfers.Side> = txns.filter(rules::eligible).mapNotNull { t ->
+        if (t.type == TxnType.EXPENSE && t.uid.isNotEmpty() && db.txns().reimbursementsOf(t.uid).isNotEmpty()) null
+        else db.pending().byFingerprint(t.smsRef)?.let { OwnTransfers.Side(t, it) }
+    }
+
+    private suspend fun joinInTx(out: OwnTransfers.Side, into: OwnTransfers.Side) {
+        // The messages keep what was recorded, so the two can be brought back.
+        for (s in listOf(out, into)) {
+            db.pending().update(s.alert.copy(merchant = s.txn.merchant, rawMerchant = s.txn.rawMerchant, categoryId = s.txn.categoryId, subCategoryId = s.txn.subCategoryId))
+            db.txns().delete(s.txn.id); tombstone(s.txn.uid, TABLE_TXNS)
+        }
+        val uid = newUid()
+        notes.setJoined(uid, into.alert.fingerprint)
         db.txns().insert(Txn(
-            uid = newUid(), updatedAt = now(), type = TxnType.TRANSFER, amount = out.amount, accountId = out.accountId,
-            toAccountId = into.accountId, timestamp = out.timestamp, merchant = "Own transfer", source = "SMS",
-            owner = out.owner.ifEmpty { myPersonId() },
+            uid = uid, updatedAt = now(), type = TxnType.TRANSFER, amount = out.txn.amount, accountId = out.txn.accountId,
+            toAccountId = into.txn.accountId, timestamp = out.txn.timestamp, merchant = "Own transfer", source = "SMS",
+            note = listOf(out.txn.note, into.txn.note).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+            tags = (out.txn.tags.split(',') + into.txn.tags.split(',')).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(","),
+            owner = out.txn.owner.ifEmpty { myPersonId() }, smsRef = out.txn.smsRef,
         ))
+    }
+
+    /** Debits and credits of the last [OwnTransfers.ASK_DAYS] days that may be one transfer, for the user to decide. */
+    val possibleTransfers: Flow<List<Pair<Txn, Txn>>> = combine(allTxns, accounts, people, notes.changes) { txns, _, _, _ ->
+        val since = now() - OwnTransfers.ASK_DAYS * 24 * 3600 * 1000
+        val rules = ownTransferRules()
+        val recent = txns.filter { it.timestamp >= since && rules.eligible(it) }
+        // Only amounts that both left and arrived are worth reading the messages for.
+        val both = recent.groupBy { Math.round(it.amount * 100) }.values.filter { l -> l.any { it.type == TxnType.EXPENSE } && l.any { it.type == TxnType.INCOME } }.flatten()
+        rules.questions(sides(rules, both)).map { (a, b) -> a.txn to b.txn }
+    }.flowOn(kotlinx.coroutines.Dispatchers.IO)
+
+    /** The user says [out] and [into] are one transfer. Returns a problem, or null. */
+    suspend fun joinTransfer(out: Txn, into: Txn): String? {
+        val problem = db.withTransaction {
+            val rules = ownTransferRules()
+            val s = sides(rules, listOfNotNull(db.txns().get(out.id), db.txns().get(into.id)))
+            if (s.size < 2) return@withTransaction "One of them has changed. Open it to check."
+            joinInTx(s[0], s[1]); null
+        }
+        if (problem == null) onLocalChange()
+        return problem
+    }
+
+    fun notTransfer(out: Txn, into: Txn) = notes.setSeparate(out.smsRef, into.smsRef)
+
+    /** The message about the money arriving, for a transfer joined from two on this phone. */
+    suspend fun arrivalOf(t: Txn): PendingSms? =
+        if (t.type != TxnType.TRANSFER || t.smsRef.isEmpty()) null else notes.joined(t.uid)?.let { db.pending().byFingerprint(it) }
+
+    /** Brings back the payment and the income a transfer was joined from. They are not joined again. */
+    suspend fun splitTransfer(id: Long): Boolean {
+        val done = db.withTransaction {
+            val t = db.txns().get(id) ?: return@withTransaction false
+            val into = arrivalOf(t) ?: return@withTransaction false
+            val out = smsFor(t) ?: return@withTransaction false
+            notes.setSeparate(out.fingerprint, into.fingerprint)
+            for ((p, account) in listOf(out to t.accountId, into to (t.toAccountId ?: return@withTransaction false))) db.txns().insert(Txn(
+                uid = newUid(), updatedAt = now(), type = p.type, amount = p.amount, categoryId = p.categoryId, subCategoryId = p.subCategoryId, accountId = account,
+                timestamp = p.timestamp, merchant = p.merchant, rawMerchant = p.rawMerchant, source = "SMS", smsRef = p.fingerprint, owner = t.owner,
+                note = if (p === out) t.note else "", tags = if (p === out) t.tags else "",
+            ))
+            db.txns().delete(t.id); tombstone(t.uid, TABLE_TXNS)
+            true
+        }
+        if (done) onLocalChange()
+        return done
+    }
+
+    /**
+     * Joins transfers between the user's own accounts that older versions recorded as a spend and an income, going by the
+     * bank reference both SMS carry. Returns how many.
+     */
+    suspend fun joinOwnTransfers(): Int {
+        var n = 0
+        db.withTransaction {
+            val accounts = db.accounts().all()
+            for (p in db.pending().added().filter { it.type == TxnType.EXPENSE && it.amount > 0 && Duplicates.transferRefs(it.body).isNotEmpty() }) {
+                val t = db.txns().fromAlert(p.fingerprint).singleOrNull() ?: continue
+                // The account number may have been missed then; an account the user chose stays.
+                val number = if (p.last4.isEmpty()) com.kharcha.app.sms.SmsParser.parse(p.body)?.last4.orEmpty() else ""
+                val real = accounts.firstOrNull { number.length == 4 && !it.archived && it.last4.endsWith(number) }
+                val moved = real != null && t.accountId == (p.accountId ?: defaultAccountId()) && t.accountId != real.id && Reconcile.root(accounts.first { it.id == t.accountId }, accounts).id != real.id
+                if (moved) db.txns().update(t.copy(accountId = real!!.id, updatedAt = now()))
+                if (pairOwnTransferInTx(t.id, provenOnly = true)) n++ else if (moved) db.txns().update(t)
+            }
+        }
+        if (n > 0) onLocalChange()
+        return n
     }
 
     /** The phone owner's name, as words of 4+ letters ("Asha Verma" -> asha, verma), for spotting self transfers. */
@@ -617,7 +697,8 @@ class Repository(
                 // The app didn't say which account; the bank does. Left alone if the user has chosen one.
                 accountId = if (p.accountId != null && main.last4.isEmpty() && t.accountId == guessed) p.accountId else t.accountId,
                 merchant = if (untouched && ownName) p.merchant else t.merchant, rawMerchant = if (untouched && ownName) p.rawMerchant else t.rawMerchant,
-                categoryId = t.categoryId ?: p.categoryId, subCategoryId = if (t.categoryId == null) p.subCategoryId else t.subCategoryId,
+                categoryId = if (t.type == TxnType.TRANSFER) null else t.categoryId ?: p.categoryId,
+                subCategoryId = if (t.type == TxnType.TRANSFER) null else if (t.categoryId == null) p.subCategoryId else t.subCategoryId,
             ), learn = false)
         }
     }
@@ -958,9 +1039,6 @@ class Repository(
         const val NEW = "NEW"
         /** How far back look-alike transactions are searched for. */
         const val DUPLICATE_DAYS = 90L
-        /** The two SMS of a transfer between the user's own accounts arrive this close together. */
-        const val OWN_TRANSFER_WINDOW = 2L * 3600 * 1000
-        private val SELF_WORDS = listOf("self", "own a/c", "own account", "a/c transfer", "account transfer", "fund transfer to own")
         const val TABLE_CATEGORIES = "categories"
         const val TABLE_ACCOUNTS = "accounts"
         const val TABLE_TXNS = "txns"
